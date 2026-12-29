@@ -151,12 +151,14 @@ The [scanner](src/lexer.blood) and [index](src/index.blood) work with UTF-8
 byte spans. [Outline and completion](src/navigation.blood) use Heme's typed
 results and document position conversions. The small [VS Code client](editors/vscode/extension.cjs)
 starts the process and delegates protocol handling to `vscode-languageclient`.
+Position-based handlers reuse Heme's resolved byte offset. A mismatched
+bracket diagnostic links to its opener in editors that support related
+information.
 
-These additions to Heme would help this service.
+Further work on this service and Heme includes the following.
 
-- Changed spans and old/new snapshot access in the analysis callback, to
-  re-scan only the affected logical statements and their dependents.
-- Diagnostic related locations, to link a mismatched closer to its opener.
+- Use Heme's previous snapshot and changed lines to re-scan only the
+  affected logical statements and their dependents.
 - Typed signature-help and code-action handlers, for parameter hints and
   narrowly scoped repairs such as inserting a missing colon.
 - Cancellation and background analysis with version checks for larger files.

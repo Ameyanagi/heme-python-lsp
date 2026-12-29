@@ -175,3 +175,15 @@ test "caret-end fallback never extends a hit into an adjacent comment or string"
         }
     }
 }
+
+test "bracket mismatch diagnostics link the opener across Unicode positions" {
+    let server = python_server()
+    let _ = server.handle(INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#))?
+    let _ = server.handle(READY)?
+    let out = server.handle(open_source("s='🍜'; x=[1)"))?
+    let problems = std.json.Cursor.new(out[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+    assert problems.len() == 1 && problems[0].range == on_line(0, 12, 13)
+    assert problems[0].related_information.len() == 1
+    let opener = problems[0].related_information[0].location
+    assert opener.uri == "file:///demo.py" && opener.range == on_line(0, 10, 11)
+}

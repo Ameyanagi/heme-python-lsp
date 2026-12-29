@@ -93,7 +93,7 @@ priv fn completion(mut state: Python, ctx: heme.Context, pos: heme.Position, _tr
     -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
-    let .Some(at) = doc.offset_at(pos) else { return .Empty }
+    let .Some(at) = ctx.offset_at(pos) else { return .Empty }
     let .Some(list) = suggestions(doc, index, at) else { return .Empty }
     .Value(move list)
 }

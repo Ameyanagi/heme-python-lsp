@@ -26,10 +26,15 @@ priv struct Problem {
     span: Span
     code: str
     message: str
+    opener: Option<Span> = .None
+}
+
+priv fn push_problem(mut problems: Vec<Problem>, move problem: Problem) {
+    if problems.len() < 64 { problems.push(move problem) }
 }
 
 priv fn report(mut problems: Vec<Problem>, span: Span, move code: str, move message: str) {
-    if problems.len() < 64 { problems.push(Problem { span, code, message }) }
+    push_problem(mut problems, Problem { span, code, message })
 }
 
 priv struct Scanner {
@@ -175,7 +180,10 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
                     depth = scan.brackets.len()
                     if !matches(source.byte(left.start), b) {
                         let opener = source[left.start..left.end]
-                        report(mut scan.problems, span, "mismatched-bracket", "Closing '$closer' does not match '$opener'")
+                        push_problem(mut scan.problems, Problem {
+                            span, code: "mismatched-bracket", opener: .Some(left)
+                            message: "Closing '$closer' does not match '$opener'"
+                        })
                         stmt.broken = true
                     }
                 } else {

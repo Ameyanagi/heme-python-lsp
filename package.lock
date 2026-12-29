@@ -4,8 +4,8 @@ Lock {
       name: "heme"
       url: "https://github.com/Ameyanagi/heme-lsp.git"
       version: "0.1.0"
-      commit: "e17a1e3aad1deb6a115f13ee8b69792c763b162d"
-      hash: "blake3:94a1471c25cf620d49d229eb11277ef84d1d5f511886cd42ae306cc36bb89f99"
+      commit: "7f4e969f082b3af40fadcaf03e24ff2e8ace7c97"
+      hash: "blake3:843e60be927d9f4be1d41755d24d9013f200609f86a4602f0134a310ce5c950c"
       path: "heme"
       deps: ["jsonrpc"]
       caps: [.Stdio]

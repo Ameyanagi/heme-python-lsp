@@ -114,5 +114,15 @@ exports.run = async function () {
   assert.ok(inside.items.some(i => i.label === 'recovered' && i.kind === vscode.CompletionItemKind.Function))
   assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(10).range, 'fixed = f"{1:>10}"')))
   await waitFor(() => diagnostics().length === 0, 'Expected the repaired f-string to clear the diagnostic')
+  assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(10).range, 'x = "🍜"; y = [1)')))
+  await waitFor(() => diagnostics().some(d => d.code === 'mismatched-bracket'), 'Expected a bracket mismatch')
+  const mismatch = diagnostics().find(d => d.code === 'mismatched-bracket')
+  assert.equal(doc.getText(mismatch.range), ')')
+  assert.equal(mismatch.relatedInformation?.length, 1)
+  const opener = mismatch.relatedInformation[0].location
+  assert.equal(opener.uri.toString(), doc.uri.toString())
+  assert.equal(doc.getText(opener.range), '[')
+  assert.ok(await editor.edit(edit => edit.replace(mismatch.range, ']')))
+  await waitFor(() => diagnostics().length === 0, 'Expected a repaired bracket to clear the diagnostic')
   console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')
 }
