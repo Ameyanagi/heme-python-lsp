@@ -13,6 +13,10 @@ priv struct Definition {
     name: Span
     signature: Span
     end: u64
+    body: u64
+    role: Role
+    group: u64
+    members: Vec<u64> = []
     summary: Option<Span> = .None
     is_class: bool
 }
@@ -25,8 +29,11 @@ priv struct Hit {
 
 priv fn hit_at(index: Index, at: u64) -> Option<Hit> {
     let i = std.slice.partition_point(index.hits, |hit| { hit.span.end <= at })
-    if i >= index.hits.len() || index.hits[i].span.start > at { return .None }
-    .Some(index.hits[i])
+    // Prefer a name under the caret, then the one immediately to its left.
+    // Completion and normal typing both leave the caret at the exclusive end.
+    if i < index.hits.len() && index.hits[i].span.start <= at { return .Some(index.hits[i]) }
+    if i > 0 && index.hits[i - 1].span.end == at { return .Some(index.hits[i - 1]) }
+    .None
 }
 
 @derive(Copy)
@@ -40,15 +47,23 @@ priv struct Scope {
     parent: u64 = 0
     indent: u64 = 0
     depth: u64 = 0
+    // Named suites point back to their definition. Lambda and comprehension
+    // scopes are used for lookup only and do not appear in the outline.
+    owner: u64 = 0
     is_class: bool = false
+    comprehension: bool = false
+    last_overload: Option<u64> = .None
     names: Map<str, Binding> = Map.new<str, Binding>()
 }
+
+@derive(Copy)
+priv enum Access { Read, Write, Delete }
 
 @derive(Copy)
 priv enum Origin {
     Declaration { id: u64 }
     Bare
-    Member { owner: Span }
+    Member { owner: Span, access: Access }
 }
 
 @derive(Copy)
@@ -61,11 +76,14 @@ priv struct Candidate {
 priv struct Builder {
     definitions: Vec<Definition> = []
     candidates: Vec<Candidate> = []
-    // Scope zero is the module. Definition i introduces scope i + 1.
+    // Scope zero is the module. Only suites change the active indentation.
     scopes: Vec<Scope> = [Scope {}]
     current: u64 = 0
     last_end: u64 = 0
     waiting: bool = false
+    pending: Decorator = Decorator {}
+    nesting: u64 = 0
+    limited: bool = false
 }
 
 priv fn bind(mut builder: Builder, scope: u64, name: view str, binding: Binding) {
@@ -90,10 +108,10 @@ priv fn lookup(scopes: [Scope], start: u64, name: str) -> Option<Binding> {
     }
 }
 
-priv fn member_scope(scopes: [Scope], scope: u64, owner: str) -> Option<u64> {
+priv fn member_scope(scopes: [Scope], definitions: [Definition], scope: u64, owner: str) -> Option<u64> {
     match lookup(scopes, scope, owner)? {
         .Receiver(class_scope) => .Some(class_scope),
-        .Symbol(id) => if scopes[id + 1].is_class { .Some(id + 1) } else { .None },
+        .Symbol(id) => if definitions[id].is_class { .Some(definitions[id].body) } else { .None },
         .Other => .None,
     }
 }
@@ -106,10 +124,17 @@ priv fn resolve(builder: Builder, source: str, candidate: Candidate) -> Option<u
             let .Symbol(id) = lookup(builder.scopes, candidate.scope, name)? else { return .None }
             .Some(id)
         },
-        .Member(owner) => {
-            let scope = member_scope(builder.scopes, candidate.scope, source[owner.start..owner.end])?
+        .Member { owner, access } => {
+            let receiver = source[owner.start..owner.end]
+            let scope = member_scope(builder.scopes, builder.definitions, candidate.scope, receiver)?
             let .Symbol(id) = builder.scopes[scope].names.get_view(name)? else { return .None }
-            .Some(id)
+            if access is .Read { return .Some(id) }
+            // Assigning C.x replaces a class attribute. Only a conventional
+            // instance receiver can dispatch to our known property accessor.
+            if receiver != "self" || !(lookup(builder.scopes, candidate.scope, receiver)? is .Receiver) {
+                return .None
+            }
+            accessor(builder.definitions, id, if access is .Write { .Setter } else { .Deleter })
         },
     }
 }
@@ -122,14 +147,15 @@ priv struct Analysis {
 priv fn analyze_source(source: str) -> Analysis {
     let builder = Builder {}
     let scan = Scanner {}
+    let stmt = Statement {}
     while scan.at < source.len() {
-        let stmt = next_statement(source, mut scan)
+        scan_statement(source, mut scan, mut stmt)
         if scan.limited { break }
         if stmt.tokens.is_empty() { continue }
         analyze_statement(mut builder, source, stmt, mut scan)
-        if scan.limited { break }
+        if scan.limited || builder.limited { break }
     }
-    if scan.limited {
+    if scan.limited || builder.limited {
         let problem = Problem {
             span: Span { start: 0, end: 0 }
             code: "analysis-limit"

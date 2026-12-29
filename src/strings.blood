@@ -2,6 +2,11 @@ namespace pythonls
 
 priv fn quote(b: u8) -> bool { b == '"' || b == '\'' }
 
+// An adjacent comment or string takes precedence over the end of a name.
+priv fn starts_text(source: str, at: u64) -> bool {
+    at < source.len() && (source.byte(at) == '#' || quote(source.byte(at)))
+}
+
 priv fn line_break(b: u8) -> bool { b == '\n' || b == '\r' }
 
 priv fn after_break(source: str, at: u64) -> u64 {
@@ -50,9 +55,46 @@ priv struct Literal {
     limited: bool = false
 }
 
+priv fn horizontal_space(source: str, start: u64) -> u64 {
+    let i = start
+    while i < source.len() {
+        let b = source.byte(i)
+        if b != ' ' && b != '\t' && b != 12 { break }
+        i += 1
+    }
+    i
+}
+
+// Modern replacement fields may span lines even inside a short string.
+// Recover at an unmistakable new statement, not every physical newline.
+priv fn statement_after_break(source: str, start: u64, depth: u64) -> bool {
+    let at = horizontal_space(source, start)
+    let end = name_end(source, at)
+    if end == at { return false }
+    let name = source[at..end]
+    match name {
+        "def" | "class" | "import" | "return" | "pass" | "del" | "global" |
+        "nonlocal" | "while" | "with" | "raise" | "try" | "except" | "break" | "continue" => return true,
+        "async" => {
+            let word = horizontal_space(source, end)
+            return source[word..name_end(source, word)] == "def"
+        },
+        _ => (),
+    }
+    // Keyword arguments in a nested call and the field debug syntax
+    // f"{value=}" are both legal. A new top-level assignment is not.
+    if depth != 0 { return false }
+    let eq = horizontal_space(source, end)
+    if eq >= source.len() || source.byte(eq) != '=' { return false }
+    let value = horizontal_space(source, eq + 1)
+    if value == source.len() { return false }
+    let b = source.byte(value)
+    b != '=' && b != '}' && b != ':' && b != '!' && b != '#' && !line_break(b)
+}
+
 // Inside a replacement field, '#' starts a comment in the expression but is
 // ordinary text in a format specifier such as f"{n:#08x}".
-priv fn replacement(source: str, opening: u64, level: u64) -> Literal {
+priv fn replacement(source: str, opening: u64, level: u64, multiline: bool) -> Literal {
     if level >= 32 { return Literal { end: source.len(), closed: false, limited: true } }
     let depth: u64 = 0
     let spec = false
@@ -60,9 +102,18 @@ priv fn replacement(source: str, opening: u64, level: u64) -> Literal {
     while i < source.len() {
         let b = source.byte(i)
         if b == '}' && depth == 0 { return Literal { end: i + 1, closed: true } }
+        if !multiline && line_break(b) {
+            let next = after_break(source, i)
+            if spec || statement_after_break(source, next, depth) { break }
+            i = next
+            continue
+        }
         if spec {
-            if b == '{' {
-                let nested = replacement(source, i, level + 1)
+            if b == '\\' && i + 1 < source.len() && line_break(source.byte(i + 1)) {
+                i = after_break(source, i + 1)
+                continue
+            } else if b == '{' {
+                let nested = replacement(source, i, level + 1, multiline)
                 if !nested.closed { return nested }
                 i = nested.end
                 continue
@@ -107,7 +158,7 @@ priv fn literal(source: str, opening: u64, level: u64) -> Literal {
         } else if formatted && b == '{' {
             if i + 1 < source.len() && source.byte(i + 1) == '{' { i += 1 }
             else {
-                let field = replacement(source, i, level + 1)
+                let field = replacement(source, i, level + 1, width == 3)
                 if !field.closed { return field }
                 i = field.end
                 continue

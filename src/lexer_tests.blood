@@ -1,5 +1,11 @@
 namespace pythonls
 
+priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
+    let stmt = Statement {}
+    scan_statement(source, mut scan, mut stmt)
+    stmt
+}
+
 priv fn words(source: str, stmt: Statement) -> Vec<str> {
     [spelling(source, token).to_owned() for token in stmt.tokens if token.kind is .Name]
 }

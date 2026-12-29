@@ -13,6 +13,7 @@ priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Opti
     let name = keyword + 1
     if name >= tokens.len() || !(tokens[name].kind is .Name) { return .None }
     let is_class = spelling(source, tokens[keyword]) == "class"
+    if is_class && keyword != 0 { return .None }
     if !is_class && spelling(source, tokens[keyword]) != "def" { return .None }
     let parameters = false
     for i in (name + 1)..tokens.len() {
@@ -58,13 +59,13 @@ priv fn summary(source: str, tokens: [Token]) -> Option<Span> {
 }
 
 priv fn missing_body(builder: Builder, mut problems: Vec<Problem>) {
-    let end = builder.definitions[builder.current - 1].signature.end
+    let end = builder.definitions[builder.scopes[builder.current].owner].signature.end
     report(mut problems, Span { start: end - 1, end }, "missing-body", "Expected an indented body after this declaration")
 }
 
 priv fn close_scopes(mut builder: Builder, indent: u64) {
     while builder.current != 0 && indent <= builder.scopes[builder.current].indent {
-        builder.definitions[builder.current - 1].end = builder.last_end
+        builder.definitions[builder.scopes[builder.current].owner].end = builder.last_end
         builder.current = builder.scopes[builder.current].parent
     }
 }
@@ -72,7 +73,7 @@ priv fn close_scopes(mut builder: Builder, indent: u64) {
 priv fn enter_statement(mut builder: Builder, source: str, stmt: Statement, mut problems: Vec<Problem>) {
     if builder.waiting {
         if stmt.indent <= builder.scopes[builder.current].indent { missing_body(builder, mut problems) }
-        else if !stmt.broken { builder.definitions[builder.current - 1].summary = summary(source, stmt.tokens) }
+        else if !stmt.broken { builder.definitions[builder.scopes[builder.current].owner].summary = summary(source, stmt.tokens) }
         builder.waiting = false
     }
     close_scopes(mut builder, stmt.indent)
@@ -83,7 +84,15 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     enter_statement(mut builder, source, stmt, mut scan.problems)
     let parent = builder.current
     let tokens = stmt.tokens.view_of()
+    if spelling(source, tokens[0]) == "@" {
+        builder.pending = decorator(source, tokens, stmt.indent, builder.pending)
+        expression(mut builder, source, parent, tokens)
+        return
+    }
+    let pending = builder.pending
+    builder.pending = Decorator {}
     let .Some(head) = header(source, stmt, mut scan.problems) else {
+        builder.scopes[parent].last_overload = .None
         analyze_body(mut builder, source, parent, tokens)
         return
     }
@@ -94,12 +103,17 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     }
     let name = tokens[head.name]
     let id = builder.definitions.len()
+    let child = builder.scopes.len()
     let signature = Span { start: tokens[0].span.start, end: tokens[head.colon].span.end }
-    builder.definitions.push(Definition { name: name.span, signature, end: builder.last_end, is_class: head.is_class })
-    bind(mut builder, parent, spelling(source, name), .Symbol(id))
+    let role = if head.is_class { Role.Plain }
+        else { declaration_role(source, pending, stmt.indent, name, builder.scopes[parent].is_class) }
+    builder.definitions.push(Definition {
+        name: name.span, signature, end: builder.last_end, body: child, is_class: head.is_class, role, group: id
+    })
+    register_definition(mut builder, parent, spelling(source, name), id, stmt.indent)
+    builder.scopes[parent].last_overload = if role is .Overload { .Some(builder.definitions[id].group) } else { .None }
     builder.candidates.push(Candidate { span: name.span, scope: parent, origin: .Declaration(id) })
-    builder.scopes.push(Scope { parent, indent: stmt.indent, depth, is_class: head.is_class })
-    let child = id + 1
+    builder.scopes.push(Scope { parent, indent: stmt.indent, depth, owner: id, is_class: head.is_class })
     analyze_header(mut builder, source, parent, child, tokens, head)
     let body = tokens[(head.colon + 1)..]
     if body.is_empty() {

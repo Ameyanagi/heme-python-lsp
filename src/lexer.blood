@@ -12,6 +12,10 @@ priv struct Token {
     span: Span
     kind: Kind
     depth: u64
+    // On an opening delimiter these distances refer to the closing delimiter
+    // and the first direct "for" inside it. Zero means absent or incomplete.
+    close: u64 = 0
+    comprehension: u64 = 0
 }
 
 priv fn spelling(source: str, token: Token) -> view str from { source } {
@@ -31,6 +35,7 @@ priv fn report(mut problems: Vec<Problem>, span: Span, move code: str, move mess
 priv struct Scanner {
     at: u64 = 0
     count: u64 = 0
+    brackets: Vec<u64> = []
     problems: Vec<Problem> = []
     limited: bool = false
 }
@@ -80,7 +85,11 @@ priv fn punctuation_end(source: str, start: u64) -> u64 {
     }
     if start + 1 < source.len() {
         let next = source.byte(start + 1)
-        if next == '=' && (b == '=' || b == '<' || b == '>' || b == '!' || b == ':') { return start + 2 }
+        if next == '=' && (b == '=' || b == '<' || b == '>' || b == '!' || b == ':' ||
+            b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '@' ||
+            b == '&' || b == '|' || b == '^') { return start + 2 }
+        if next == b && (b == '*' || b == '/' || b == '<' || b == '>') &&
+            start + 2 < source.len() && source.byte(start + 2) == '=' { return start + 3 }
         if b == '-' && next == '>' { return start + 2 }
     }
     start + 1
@@ -95,10 +104,16 @@ priv fn matches(left: u8, right: u8) -> bool {
 
 // A logical statement can cross physical lines through bracket nesting,
 // explicit continuation or a multiline literal. Never count their indentation.
-priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
-    let stmt = Statement {}
-    let brackets: Vec<Span> = []
+priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
+    // Reuse the largest statement and bracket buffers for this snapshot.
+    stmt.indent = 0
+    stmt.broken = false
+    stmt.tokens.clear()
+    scan.brackets.clear()
     let i = scan.at
+    // Skip only a leading byte order mark. Spans still address the exact
+    // document, including the bytes occupied by the mark.
+    if i == 0 && source.starts_with("\u{feff}") { i = 3 }
     while i < source.len() {
         let b = source.byte(i)
         if b == ' ' || b == '\t' || b == 12 {
@@ -116,7 +131,7 @@ priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
         }
         if line_break(b) {
             i = after_break(source, i)
-            if !stmt.tokens.is_empty() && brackets.is_empty() { break }
+            if !stmt.tokens.is_empty() && scan.brackets.is_empty() { break }
             if stmt.tokens.is_empty() { stmt.indent = 0 }
             continue
         }
@@ -132,7 +147,7 @@ priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
         }
         let start = i
         let kind = Kind.Other
-        let depth = brackets.len()
+        let depth = scan.brackets.len()
         i = name_end(source, start)
         if i > start { kind = .Name }
         if i < source.len() && quote(source.byte(i)) && (start == i || string_prefix(source[start..i])) {
@@ -151,11 +166,13 @@ priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
         } else if start == i {
             i = punctuation_end(source, start)
             let span = Span { start, end: i }
-            if opening_delimiter(b) { brackets.push(span) }
+            if opening_delimiter(b) { scan.brackets.push(stmt.tokens.len()) }
             if closing(b) {
                 let closer = source[start..i]
-                if brackets.try_pop() is .Some(left) {
-                    depth = brackets.len()
+                if scan.brackets.try_pop() is .Some(index) {
+                    let left = stmt.tokens[index].span
+                    stmt.tokens[index].close = stmt.tokens.len() - index
+                    depth = scan.brackets.len()
                     if !matches(source.byte(left.start), b) {
                         let opener = source[left.start..left.end]
                         report(mut scan.problems, span, "mismatched-bracket", "Closing '$closer' does not match '$opener'")
@@ -167,14 +184,19 @@ priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
                 }
             }
         }
+        if depth > 0 && kind is .Name && source[start..i] == "for" {
+            let parent = scan.brackets[depth - 1]
+            if stmt.tokens[parent].comprehension == 0 {
+                stmt.tokens[parent].comprehension = stmt.tokens.len() - parent
+            }
+        }
         stmt.tokens.push(Token { span: Span { start, end: i }, kind, depth })
     }
-    if !brackets.is_empty() {
-        let span = brackets[brackets.len() - 1]
+    if !scan.brackets.is_empty() {
+        let span = stmt.tokens[scan.brackets[scan.brackets.len() - 1]].span
         let opener = source[span.start..span.end]
         report(mut scan.problems, span, "unclosed-bracket", "Unclosed '$opener'")
         stmt.broken = true
     }
     scan.at = i
-    stmt
 }

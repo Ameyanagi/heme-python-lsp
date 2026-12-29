@@ -57,7 +57,7 @@ test "Heme negotiates each position encoding for ranges, signatures and referenc
         let uses = server.handle(request.replace("true", "false"))?
         let only = std.json.Cursor.new(uses[0]).field("result")?.decode<Vec<heme.Location>>()?
         assert only.len() == 1 && only[0].range == all[1].range
-        let outside = server.handle(query("hover", 3, column + width))?
+        let outside = server.handle(query("hover", 3, column + width + 1))?
         std.json.Cursor.new(outside[0]).field("result")?.as_null()?
     }
 }
@@ -136,6 +136,42 @@ test "references retain exact ranges on long Unicode lines and after mixed line 
             let at = source.find_from("表", offset)?
             assert location.range == doc.range(at, at + 3).get()?
             offset = at + 3
+        }
+    }
+}
+
+test "BOM and caret at the end of a name work in all three editor encodings" {
+    let source = "\u{feff}def 音(): pass\n音()\n音  # space\n音"
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let server = python_server()
+        let _ = server.handle(INIT.replace("utf-16", encoding))?
+        let _ = server.handle(READY)?
+        let _ = server.handle(open_source(source))?
+        let units: u64 = if encoding == "utf-8" { 3 } else { 1 }
+        let target = on_line(0, 4 + units, 4 + 2 * units)
+        for line in 1..4 {
+            let result = server.handle(query("definition", line, units))?
+            let locations = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
+            assert locations.len() == 1 && locations[0].range == target
+            let shown = server.handle(query("hover", line, units))?
+            assert std.json.Cursor.new(shown[0]).field("result")?.field("range")?.decode<heme.Range>()? == on_line(line, 0, units)
+            let refs = server.handle(query("references", line, units))?
+            assert std.json.Cursor.new(refs[0]).field("result")?.decode<Vec<heme.Location>>()?.len() == 4
+        }
+        let empty = server.handle(query("definition", 2, units + 1))?
+        std.json.Cursor.new(empty[0]).field("result")?.as_null()?
+    }
+}
+
+test "caret-end fallback never extends a hit into an adjacent comment or string" {
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source("def f(): pass\nf# comment\nf\"text\"\nf'raw'\n"))?
+    for line in 1..4 {
+        for method in ["hover", "definition", "references", "completion"] {
+            let answer = server.handle(query(method, line, 1))?
+            std.json.Cursor.new(answer[0]).field("result")?.as_null()?
         }
     }
 }

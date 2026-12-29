@@ -1,0 +1,228 @@
+namespace pythonls
+
+test "annotations on attributes and subscripts never bind the type spelling" {
+    let source = r#"class Foo: pass
+class Record:
+    def update(self, slots):
+        previous = Foo()
+        self.x: Foo = Foo()
+        slots[0]: int | Foo = Foo()
+        return Foo()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 0, 0, 0, 0, 0]
+}
+
+test "a default after a union or dotted annotation preserves every type reference" {
+    let source = r#"class Foo: pass
+class Bar: pass
+class Outer:
+    class Inner: pass
+def f(a: Foo | Bar = None, b: None | Foo = None, c: Outer.Inner = None, d=build(Foo=Bar)): pass
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 0, 1, 0, 2, 3, 1]
+}
+
+test "parenthesized and call-shaped return types do not become parameter lists" {
+    let source = r#"class A: pass
+class B: pass
+def make_type(a, b): ...
+def build() -> (
+    A | None
+):
+    return A()
+def second() -> make_type(A, B):
+    return B()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 0, 0, 4, 2, 0, 1, 1]
+}
+
+test "one-line suites bind names inside the enclosing function and ignore imports as uses" {
+    let source = r#"def f(): pass
+def m(): pass
+def choose(flag):
+    if flag: return 0
+    else: f = 1
+    return f
+def fallback():
+    try: from m import f
+    except Exception: pass
+    return f()
+def load(flag):
+    if flag: import f
+    return f()
+def alias(flag):
+    if flag: from m import f as other; f()
+    return f()
+f()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 5, 0, 0, 0]
+}
+
+test "one-line suites preserve calls in the condition, body and following statements" {
+    let source = r#"def f(): pass
+def test_it():
+    if f(): f(); f()
+    elif f(): f()
+    else: f()
+    while f(): f()
+    try: f()
+    except f() as error: f()
+    finally: f()
+    with f() as value: f()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert result.index.hits.len() == 16
+}
+
+test "tuple, list, starred and loop targets shadow without swallowing the iterable" {
+    let source = r#"def left(): pass
+def right(): pass
+def fetch(): pass
+def unpack():
+    left, right = fetch()
+    left(); right()
+def nested():
+    (left, [*right, extra]) = fetch()
+    left(); right()
+def loop_items():
+    for left, right in fetch(): left(); right()
+left(); right()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 2, 4, 2, 5, 2, 0, 1]
+}
+
+test "subscript targets evaluate index expressions on deletion, assignment and update" {
+    let source = r#"def idx(): pass
+def change(items):
+    del items[idx()]
+    items[idx()] = idx()
+    items[idx()] += idx()
+    return idx()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 0, 0, 0, 0, 0, 0]
+}
+
+test "all augmented assignments shadow bare targets and comparison operators do not" {
+    for op in ["+=", "-=", "*=", "**=", "/=", "//=", "%=", "@=", "&=", "|=", "^=", "<<=", ">>="] {
+        let source = "def f(): pass\ndef use():\n    f $op 1\n    f()\nf()\n"
+        let result = analyze_source(source)
+        assert ids(result.index) == [0u64, 1, 0]
+    }
+    let comparisons = analyze_source("def f(): pass\ndef use(): return f != f or f <= f or f >= f or f == f")
+    assert comparisons.index.hits.len() == 10
+}
+
+test "lambda arguments in function defaults shadow only inside their own bodies" {
+    let source = r#"def f(): pass
+def other(): pass
+def run(callback=lambda f, other=f(): other(f), fallback: other = f):
+    f()
+    other()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 1, 0, 0, 1]
+}
+
+test "lambda parameter lists, bodies and outer arguments have separate scopes" {
+    let source = r#"def f(): pass
+def g(): pass
+def wrap():
+    callback = lambda f=g(): f() + g()
+    apply(lambda g: f(g), g())
+    if (lambda f: f)(1): g()
+    return f()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 1, 1, 0, 1, 1, 0]
+}
+
+test "comprehension targets hide names except in the outermost iterable" {
+    let source = r#"def f(): pass
+def g(): pass
+def run():
+    a = [f(x) for x in g() if f(x)]
+    b = {f: g(f) for f in f()}
+    c = any(g(f) for f, g in g() if f)
+    d = [(f, g(x)) for f in g() for x in f() if g(x)]
+    f(); g()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1]
+}
+
+test "an async class never becomes a declaration" {
+    let result = analyze_source("async class Wrong: pass\nasync def right(): pass\nWrong(); right()\n")
+    assert result.index.definitions.len() == 1
+    assert ids(result.index) == [0u64, 0]
+}
+
+test "a with item can unpack a target while calls on either side remain reads" {
+    let source = r#"def f(): pass
+def g(): pass
+def manager(): pass
+def work():
+    with manager() as (f, g), manager() as extra: f(); g()
+    f(); g()
+async def more():
+    async with (manager() as [f, g], manager() as second):
+        f(); g()
+f(); g()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 2, 2, 4, 2, 2, 0, 1]
+}
+
+test "lambda colons do not start inline suites or class attribute annotations" {
+    let source = r#"def f(): pass
+def g(): pass
+def use():
+    if lambda x: f(x): g()
+    value = lambda x: f(x)
+    method = lambda f=lambda y: g(y): f(0)
+    return f()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 1, 0, 1, 0]
+}
+
+test "comprehension and lambda bodies skip class members and preserve the first iterable" {
+    let source = r#"def collect(): pass
+class Table:
+    def collect(self): pass
+    items = [collect(x) for x in collect()]
+    getter = lambda: collect()
+    def run(self):
+        return [self.collect() for _ in collect()]
+collect()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 2, 0, 3, 2, 0, 0]
+}
+
+test "nested lambdas cannot exhaust the native stack" {
+    let source = "value = "
+    for _ in 0..100 { source.push("lambda x: ") }
+    source.push("x\n")
+    let result = analyze_source(source)
+    assert result.problems.len() == 1 && result.problems[0].code == "analysis-limit"
+    assert result.index.hits.is_empty()
+}

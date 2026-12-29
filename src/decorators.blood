@@ -1,0 +1,91 @@
+namespace pythonls
+
+@derive(Copy, Eq)
+priv enum Role { Plain, Overload, Property, Getter, Setter, Deleter }
+
+@derive(Copy)
+priv struct Decorator {
+    role: Role = .Plain
+    receiver: Option<Span> = .None
+    indent: u64 = 0
+}
+
+priv fn property_role(role: Role) -> bool {
+    role is .Property || role is .Getter || role is .Setter || role is .Deleter
+}
+
+// Keep a recognized decorator across a stack such as @overload @staticmethod.
+// Only exact, simple decorator paths participate. Never evaluate an expression.
+priv fn decorator(source: str, tokens: [Token], indent: u64, previous: Decorator) -> Decorator {
+    if tokens.len() == 2 {
+        let name = spelling(source, tokens[1])
+        if name == "overload" { return Decorator { role: .Overload, indent } }
+        if name == "property" { return Decorator { role: .Property, indent } }
+    }
+    if tokens.len() == 4 && tokens[1].kind is .Name && spelling(source, tokens[2]) == "." {
+        let owner = spelling(source, tokens[1])
+        let name = spelling(source, tokens[3])
+        if (owner == "typing" || owner == "typing_extensions") && name == "overload" {
+            return Decorator { role: .Overload, indent }
+        }
+        if owner == "builtins" && name == "property" { return Decorator { role: .Property, indent } }
+        let role: Role = match name {
+            "getter" => .Getter, "setter" => .Setter, "deleter" => .Deleter, _ => .Plain,
+        }
+        if !(role is .Plain) { return Decorator { role, receiver: .Some(tokens[1].span), indent } }
+    }
+    if previous.indent == indent { return previous }
+    Decorator {}
+}
+
+priv fn declaration_role(source: str, pending: Decorator, indent: u64, name: Token, method: bool) -> Role {
+    if pending.indent != indent { return .Plain }
+    if property_role(pending.role) && !method { return .Plain }
+    if pending.receiver is .Some(owner) && source[owner.start..owner.end] != spelling(source, name) { return .Plain }
+    pending.role
+}
+
+priv fn may_group(builder: Builder, scope: u64, previous: u64, id: u64, indent: u64) -> bool {
+    let definitions = builder.definitions
+    if definitions[id].is_class || definitions[previous].is_class { return false }
+    let role = definitions[id].role
+    if definitions[previous].role is .Overload {
+        // A single ordinary implementation closes a consecutive overload group.
+        return builder.scopes[scope].last_overload == .Some(previous) &&
+            builder.scopes[definitions[previous].body].indent == indent && (role is .Overload || role is .Plain)
+    }
+    let head = definitions[definitions[previous].group]
+    if !(head.role is .Property) || !(role is .Getter || role is .Setter || role is .Deleter) { return false }
+    for member in head.members {
+        if definitions[member].role == role { return false }
+    }
+    true
+}
+
+// The scope stores one preferred declaration per family. Every declaration
+// still has its own signature, selection, body and position in the outline.
+priv fn register_definition(mut builder: Builder, scope: u64, name: view str, id: u64, indent: u64) {
+    if builder.scopes[scope].names.lookup(name) is .Some(.Symbol(previous)) &&
+        may_group(builder, scope, previous, id, indent) {
+        let head = builder.definitions[previous].group
+        builder.definitions[id].group = head
+        builder.definitions[head].members.push(id)
+        let role = builder.definitions[id].role
+        if role is .Plain || role is .Getter {
+            builder.scopes[scope].names.insert(name.to_owned(), .Symbol(id))
+        }
+        return
+    }
+    let role = builder.definitions[id].role
+    if role is .Getter || role is .Setter || role is .Deleter { builder.definitions[id].role = .Plain }
+    bind(mut builder, scope, name, .Symbol(id))
+}
+
+priv fn accessor(definitions: [Definition], id: u64, wanted: Role) -> Option<u64> {
+    let head = definitions[definitions[id].group]
+    if !(head.role is .Property) { return .None }
+    for member in head.members {
+        if definitions[member].role == wanted { return .Some(member) }
+    }
+    .None
+}

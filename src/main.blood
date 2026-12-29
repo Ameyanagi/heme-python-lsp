@@ -34,13 +34,37 @@ priv fn describe(source: str, span: Span, limit: u64) -> str {
     text
 }
 
+priv fn selected_hit(index: Index, doc: heme.Document, pos: heme.Position) -> Option<Hit> {
+    let at = doc.offset_at(pos)?
+    if starts_text(doc.text(), at) { return .None }
+    hit_at(index, at)
+}
+
+priv fn overload_preview(mut text: str, source: str, index: Index, id: u64) {
+    let symbol = index.definitions[id]
+    let head = index.definitions[symbol.group]
+    if !(head.role is .Overload) { return }
+    let shown: u64 = 0
+    for n in 0..(head.members.len() + 1) {
+        let member = if n == 0 { symbol.group } else { head.members[n - 1] }
+        if member == id { continue }
+        if shown == 3 {
+            text.push("\n…")
+            return
+        }
+        text.push("\n")
+        text.push(describe(source, index.definitions[member].signature, 256))
+        shown += 1
+    }
+}
+
 priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
-    let .Some(at) = doc.offset_at(pos) else { return .Empty }
-    let .Some(hit) = hit_at(index, at) else { return .Empty }
+    let .Some(hit) = selected_hit(index, doc, pos) else { return .Empty }
     let symbol = index.definitions[hit.id]
     let text = describe(doc.text(), symbol.signature, 1024)
+    if hit.span != symbol.name { overload_preview(mut text, doc.text(), index, hit.id) }
     if symbol.summary is .Some(summary_line) {
         text.push("\n\n")
         text.push(describe(doc.text(), summary_line, 256))
@@ -51,23 +75,31 @@ priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.
 priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
-    let .Some(at) = doc.offset_at(pos) else { return .Empty }
-    let .Some(hit) = hit_at(index, at) else { return .Empty }
-    let span = index.definitions[hit.id].name
+    let .Some(hit) = selected_hit(index, doc, pos) else { return .Empty }
+    let symbol = index.definitions[hit.id]
+    let span = symbol.name
     let .Some(range) = doc.range(span.start, span.end) else { return .Empty }
-    .Value([doc.location(range)])
+    let locations: Vec<heme.Location> = [doc.location(range)]
+    // Calls with no implementation have multiple equally valid stub targets.
+    if symbol.role is .Overload && hit.span != span {
+        for id in symbol.members {
+            let name = index.definitions[id].name
+            if doc.range(name.start, name.end) is .Some(other) { locations.push(doc.location(other)) }
+        }
+    }
+    .Value(move locations)
 }
 
 priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
-    let .Some(at) = doc.offset_at(pos) else { return .Empty }
-    let .Some(hit) = hit_at(index, at) else { return .Empty }
-    let declaration = index.definitions[hit.id].name
+    let .Some(hit) = selected_hit(index, doc, pos) else { return .Empty }
+    let group = index.definitions[hit.id].group
     let results: Vec<heme.Location> = []
     let cursor = doc.positions()
     for other in index.hits {
-        if other.id != hit.id || (!include && other.span == declaration) { continue }
+        let symbol = index.definitions[other.id]
+        if symbol.group != group || (!include && other.span == symbol.name) { continue }
         let span = other.span
         let .Some(range) = cursor.range(span.start, span.end) else { continue }
         results.push(doc.location(range))

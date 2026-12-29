@@ -76,8 +76,43 @@ exports.run = async function () {
     edit.replace(replace, item.insertText ?? item.label)
   }))
   await waitFor(() => diagnostics().length === 0, 'Expected diagnostics to clear on repair')
-  const repaired = await command('Definition', call.start)
+  // Accepting completion leaves the caret just before the opening parenthesis.
+  const caret = word(13, 'greet_user').end
+  const repaired = await command('Definition', caret)
   assert.equal(repaired.length, 1)
   assert.equal(doc.getText(repaired[0].range), 'greet_user')
+  assert.ok((await command('Hover', caret)).some(h => h.range.isEqual(word(13, 'greet_user'))))
+  const updated = await command('Reference', caret)
+  assert.deepEqual(updated.map(r => r.range.start.line).sort((a, b) => a - b), [8, 13])
+
+  // Keep a malformed f-string open while using symbols on subsequent lines.
+  const source = [
+    'class Foo: pass',
+    'class Box:',
+    '    @property',
+    '    def value(self) -> Foo: return Foo()',
+    '    @value.setter',
+    '    def value(self, item: Foo): pass',
+    '    def assign(self):',
+    '        self.slot: Foo = Foo()',
+    '        self.value = self.slot',
+    '        return self.value',
+    'bad = f"{1:>10"',
+    'def recovered(): pass',
+    'recovered()',
+    'values = [rec(x) for x in data]'
+  ].join('\n')
+  const whole = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
+  assert.ok(await editor.edit(edit => edit.replace(whole, source)))
+  await waitFor(() => diagnostics().some(d => d.code === 'unterminated-string'), 'Expected an unfinished f-string')
+  for (const [line, name, target] of [[7, 'Foo', 0], [8, 'value', 5], [9, 'value', 3], [12, 'recovered', 11]]) {
+    const found = await command('Definition', word(line, name).end)
+    assert.equal(found.length, 1)
+    assert.ok(found[0].range.isEqual(word(target, name)), 'Unexpected target for ' + name)
+  }
+  const inside = await command('CompletionItem', word(13, 'rec').end)
+  assert.ok(inside.items.some(i => i.label === 'recovered' && i.kind === vscode.CompletionItemKind.Function))
+  assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(10).range, 'fixed = f"{1:>10}"')))
+  await waitFor(() => diagnostics().length === 0, 'Expected the repaired f-string to clear the diagnostic')
   console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')
 }

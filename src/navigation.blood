@@ -1,21 +1,22 @@
 namespace pythonls
 
 priv fn method(index: Index, id: u64) -> bool {
-    index.scopes[index.scopes[id + 1].parent].is_class
+    index.scopes[index.scopes[index.definitions[id].body].parent].is_class
 }
 
 // Definitions are in source order. Consume each subtree in one pass, using
 // the same enclosing scopes that disambiguate references to nested names.
 priv fn outline(doc: heme.Document, index: Index, parent: u64, mut cursor: u64) -> Vec<heme.DocumentSymbol> {
     let symbols: Vec<heme.DocumentSymbol> = []
-    while cursor < index.definitions.len() && index.scopes[cursor + 1].parent == parent {
+    while cursor < index.definitions.len() && index.scopes[index.definitions[cursor].body].parent == parent {
         let id = cursor
         cursor += 1
         let symbol = index.definitions[id]
-        let children = outline(doc, index, id + 1, mut cursor)
+        let children = outline(doc, index, symbol.body, mut cursor)
         let .Some(range) = doc.range(symbol.signature.start, symbol.end) else { continue }
         let .Some(selection) = doc.range(symbol.name.start, symbol.name.end) else { continue }
         let kind: heme.SymbolKind = if symbol.is_class { .Class }
+            else if property_role(symbol.role) { .Property }
             else if method(index, id) { .Method }
             else { .Function }
         let detail = Span { start: symbol.name.end, end: symbol.signature.end - 1 }
@@ -37,6 +38,7 @@ priv fn document_symbols(mut state: Python, ctx: heme.Context) -> heme.Answer<Ve
 priv fn completion_item(index: Index, id: u64, source: str, range: heme.Range) -> heme.CompletionItem {
     let symbol = index.definitions[id]
     let kind: heme.CompletionKind = if symbol.is_class { .Class }
+        else if property_role(symbol.role) { .Property }
         else if method(index, id) { .Method }
         else { .Function }
     let label = source[symbol.name.start..symbol.name.end].clone()
@@ -51,6 +53,7 @@ priv fn completion_item(index: Index, id: u64, source: str, range: heme.Range) -
 // Offer names only at scanned identifiers and recognized receiver dots. A
 // cursor inside a comment, literal or declaration has no completion site.
 priv fn suggestions(doc: heme.Document, index: Index, at: u64) -> Option<heme.CompletionList> {
+    if starts_text(doc.text(), at) { return .None }
     let i = std.slice.partition_point(index.candidates, |site| { site.span.end < at })
     if i == index.candidates.len() { return .None }
     let site = index.candidates[i]
@@ -59,8 +62,8 @@ priv fn suggestions(doc: heme.Document, index: Index, at: u64) -> Option<heme.Co
     let range = doc.range(site.span.start, site.span.end)?
     let prefix = doc.text()[site.span.start..at]
     let scope = site.scope
-    if site.origin is .Member(owner) {
-        scope = member_scope(index.scopes, scope, doc.text()[owner.start..owner.end])?
+    if site.origin is .Member { owner, .. } {
+        scope = member_scope(index.scopes, index.definitions, scope, doc.text()[owner.start..owner.end])?
     }
     let result = heme.CompletionList { items: [] }
     loop {

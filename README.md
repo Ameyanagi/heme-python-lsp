@@ -30,6 +30,8 @@ rocket. **F12** jumps to the name on the `def` line, and **Shift+F12** finds
 the call inside `welcome` too. Hover shows the signature and the first
 nonblank docstring line. Expand `Greeter` in Outline to find `welcome`.
 Try replacing the call name with `gre` and pressing **Ctrl+Space**.
+After accepting a completion, leave the caret just before `(` and press
+**F12**. Navigation works at the end of a name as well as inside it.
 
 ```python
 class Greeter:
@@ -64,11 +66,20 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
   Hover includes a bounded signature and, when available, a short plain
   docstring summary. References honor the client's include-declaration flag.
 - **Scope** distinguishes same-named methods in different classes and nested
-  functions. Bare uses resolve against enclosing functions and the module.
-  Methods can be found through a known class name or a conventional first
-  `self` or `cls` parameter. Simple assignments, parameters and imports can
-  hide outer names. Repeated bindings in the same scope make uses ambiguous.
-  Individual declarations remain visible in Outline, with no duplicate warning.
+  functions. Methods can be found through a known class name or a conventional
+  first `self` or `cls` parameter. Local bindings include parameters, imports,
+  assignments, unpacked targets and loop variables. Expressions in defaults
+  and annotations can still refer to outer names. Lambdas and comprehensions
+  have their own local bindings, including in one-line suites.
+- **Properties** group a class's `@property` with matching `@name.getter`,
+  `@name.setter` and `@name.deleter` methods. For example, `self.value = 1`
+  jumps to the setter and `return self.value` jumps to the getter. Find All
+  References covers the whole group. Outline keeps the individual accessors.
+- **Overloads** recognize consecutive `@overload`, `@typing.overload` and
+  `@typing_extensions.overload` definitions. Calls jump to the implementation
+  when present, otherwise to the stubs. Hover previews additional signatures.
+  Other repeated bindings in the same scope make uses ambiguous, so each
+  declaration remains visible but the server declines to guess a target.
 - **Completion** suggests visible declarations for a case-sensitive prefix
   and class members after a recognized dot. The edit replaces the entire
   identifier, even with the cursor in its middle. Lists stop at 100 matches
@@ -76,7 +87,9 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
 - **Structural errors** flag unclosed, mismatched or unexpected brackets,
   unterminated strings, and missing colons or bodies on recognized function
   and class headers. Comments and quoted text are opaque, including entire
-  formatted strings. Diagnostics are capped at 64 per document.
+  formatted strings. A broken short formatted string can recover at a new
+  declaration while valid multiline replacement fields stay inside the string.
+  Diagnostics are capped at 64 per document.
 - **Synchronization** uses Heme's negotiated UTF-8, UTF-16 or UTF-32 ranges.
   Heme applies each change in order. The server rebuilds the edited file's
   index once per committed snapshot and drops it on close or invalidation.
@@ -85,17 +98,19 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
 
 This is a lexical index. It does not check Python syntax in general, infer
 types, follow imports, resolve arbitrary instance attributes or inheritance,
-or search across files. Forward references are lexical and can precede
-runtime assignment. It skips references in statements containing a lambda
-or comprehension and inside formatted-string fields. Destructuring, dynamic
-rebinding, type parameters, patterns and unusual scope rules can yield missed
-or inaccurate matches. Unicode identifier recognition uses Blood's character
-properties and exact spelling, without Python's full XID and normalization rules.
+or search across files. Forward references can precede runtime assignment.
+There is no signature selection by argument type or navigation inside
+formatted-string fields. Decorator aliases, dynamic rebinding, complex
+targets, type parameters, pattern captures and `global`/`nonlocal` directives
+can yield missed or inaccurate matches. Unicode identifier recognition uses
+Blood's character properties and exact spelling, without Python's full XID
+and normalization rules.
 
-A missing delimiter can absorb subsequent lines until it is fixed. To bound
-synchronous work, files exceeding 250,000 tokens, 64 declaration levels or
-the nested literal/field limit (32 scanner frames) receive an informational
-diagnostic and no partial index.
+An unclosed bracket or triple-quoted string can absorb subsequent lines until
+it is fixed. To bound synchronous work, the scanner limits each document to
+250,000 tokens, 64 declaration or expression levels and 32 nested literal/field
+frames. Exceeding a limit produces an informational diagnostic and no partial
+index.
 
 ## Develop and verify
 
@@ -116,8 +131,14 @@ copy of the sample in Restricted Mode. It checks automatic activation,
 navigation, Outline, completion, diagnostics and unsaved incremental edits.
 It needs `timeout` and, on headless Linux, `xvfb-run` and `xauth`. Set
 `VSCODE_BIN` to the VS Code executable if `code` is outside PATH.
-`VSCODE_CLI` can select the installer separately. To retest an existing archive, pass the VSIX path as the
-first argument to `scripts/test-editors.sh`.
+`VSCODE_CLI` can select the installer separately. To retest an existing
+archive, pass the VSIX path as the first argument to `scripts/test-editors.sh`.
+
+Use `blood bench --frozen --samples 15` to measure full-snapshot indexing and
+cached prefix completion. The [Blood benchmarks](bench/index.blood) prepare
+the input outside the timed loop. They cover a module with 500 functions,
+a file with 400 list comprehensions and 400 lambda calls, and a query against
+the indexed module. Results depend on the host and exclude transport time.
 
 The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
 verifies a specific VS Code archive by SHA-256. It also runs ShellCheck and

@@ -34,7 +34,8 @@ Greeter()
     assert snippet(source, greeter.summary.get()?) == "An example"
     assert hit_at(index, 0).get()?.span == Span { start: 0, end: 5 }
     assert hit_at(index, 4).get()?.id == 0
-    assert hit_at(index, 5).is_none()
+    assert hit_at(index, 5).get()?.id == 0
+    assert hit_at(index, 6).is_none()
     assert hit_at(index, source.find("Hello")?).is_none()
 }
 
@@ -193,13 +194,25 @@ test "incomplete declarations do not masquerade as uses of another declaration" 
 
 @tag("property")
 test "partial Python snapshots keep spans ordered, in bounds and on scalar boundaries" (seed: u64, mut t: std.Tape) {
-    let pieces = ["def ", "async def ", "class ", "f", "f(", "self.", "import ", " as ", ": ", "()", ":", "=", "()", "[", "{", "}",
+    let pieces = ["def ", "async def ", "class ", "f", "f(", "self.", "import ", " as ", ": ", "()", ":", "=", "(", "[", "{", "}",
         ")", "]", "'", "\"", "'''", "f\"", "f'{", "#", "# note\n", "0xAB", "\r", "\n", "\r\n", "\\", "\t", "   ",
-        "α", "明", "é", "🔬", "\u{0}", ";", " ", ".x", " * ", "pass", " -> "]
+        "α", "明", "é", "🔬", "\u{0}", ";", " ", ".x", " * ", "pass", " -> ", "\u{feff}", "f'{x:", "f\"{a",
+        "lambda ", "lambda f: ", " for ", " in ", " if ", "async ", "with ", "as ", "try: ", "else: ", "del ",
+        " += ", " := ", ",", "def f(): ", "@overload\n", "@f.setter\n", "@property\n", "class C:\n    "]
     let source = "def f(): pass\n"
     for _ in 0..t.pick(64) { source.push(pieces[t.pick(pieces.len())]) }
     let result = analyze_source(source)
     let index = result.index
+    for id in 0..index.definitions.len() {
+        let symbol = index.definitions[id]
+        assert symbol.body < index.scopes.len() && index.scopes[symbol.body].owner == id
+        assert symbol.group <= id
+        for member in symbol.members {
+            assert member > id && index.definitions[member].group == id
+            assert snippet(source, symbol.name) == snippet(source, index.definitions[member].name)
+        }
+    }
+    for scope in 1..index.scopes.len() { assert index.scopes[scope].parent < scope }
     for problem in result.problems {
         assert problem.span.start <= problem.span.end && problem.span.end <= source.len()
         assert source.is_char_boundary(problem.span.start) && source.is_char_boundary(problem.span.end)
@@ -208,6 +221,10 @@ test "partial Python snapshots keep spans ordered, in bounds and on scalar bound
     for candidate in index.candidates {
         let span = candidate.span
         assert candidate.scope < index.scopes.len()
+        if candidate.origin is .Member { owner, .. } {
+            assert owner.start < owner.end && owner.end < span.start
+            assert source.is_char_boundary(owner.start) && source.is_char_boundary(owner.end)
+        }
         assert span.start >= previous && span.start <= span.end && span.end <= source.len()
         assert source.is_char_boundary(span.start) && source.is_char_boundary(span.end)
         previous = span.end

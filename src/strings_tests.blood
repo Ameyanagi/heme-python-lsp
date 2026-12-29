@@ -1,0 +1,58 @@
+namespace pythonls
+
+test "an incomplete single-quoted replacement field recovers before later declarations" {
+    for broken in ["x = f\"{a:>10\"", "x = f\"{a", "x = f'{n:'", "x = rf'{open(", "x = f'{value:{width'", "x = t\"{a:>10\""] {
+        let source = "$broken\r\n# A new statement follows\r\ndef kept(): pass\r\nkept()\r\n"
+        let result = analyze_source(source)
+        assert result.problems.len() == 1
+        assert result.problems[0].code == "unterminated-string"
+        assert ids(result.index) == [0u64, 0]
+        assert snippet(source, result.index.definitions[0].name) == "kept"
+    }
+}
+
+test "multiline expressions, comments, strings and nested fields inside f-strings stay opaque" {
+    let source = r####"def fmt(): pass
+result = f"{fmt(
+    key="}",
+    other=f'{fmt():>10}' # } here is a comment
+)} {1
+  + 2} {
+    "a"
+    "b"
+} {fmt() # comment inside the field
+}"
+fmt()
+"####
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 0]
+}
+
+test "a repeated series of broken formatted literals does not disable the whole index" {
+    let source = ""
+    for _ in 0..80 { source.push("x = f'{value\n") }
+    source.push("class Found: ...\nFound()\n")
+    let result = analyze_source(source)
+    assert ids(result.index) == [0u64, 0]
+    assert result.problems.len() == 64
+}
+
+test "a debug field and comparisons can start on a fresh physical line" {
+    let source = r####"def value(): pass
+text = f"{
+    value = !s} {
+    value == 1
+} {
+    value =
+} {value:{
+    value()
+}}"
+broken = f"{value
+async def recovered(): return value()
+"####
+    let result = analyze_source(source)
+    assert result.problems.len() == 1
+    assert result.problems[0].span.start == source.find("broken = f")? + 10
+    assert ids(result.index) == [0u64, 1, 0]
+}

@@ -1,0 +1,49 @@
+namespace pythonls
+
+// The timer starts at b.step(). Generating the source and preparing a cached
+// index for the completion benchmark do not count towards the reported time.
+priv fn sample_functions(count: u64) -> str {
+    let source = "class Reading: pass\n"
+    for i in 0..count {
+        source.push("def read_$i(value: Reading) -> Reading:\n")
+        source.push("    '''Read a sample.'''\n")
+        source.push("    return value or Reading()\n\n")
+    }
+    source.push("read_49")
+    source
+}
+
+priv fn measure_index(mut b: std.perf.Bencher, source: str) -> u64 {
+    b.set_bytes_per_iter(source.len())
+    let checksum: u64 = 0
+    while b.step() {
+        let result = analyze_source(source)
+        checksum += result.index.hits.len() + result.index.candidates.len() + result.problems.len()
+    }
+    checksum
+}
+
+pub fn bench_index_declarations(mut b: std.perf.Bencher) -> u64 {
+    measure_index(mut b, sample_functions(500))
+}
+
+pub fn bench_index_expressions(mut b: std.perf.Bencher) -> u64 {
+    let source = "def convert(x): return x\n"
+    for i in 0..400 {
+        source.push("data_$i = [convert(item) for item in data if item]\n")
+        source.push("map(lambda n: convert(n), data_$i)\n")
+    }
+    measure_index(mut b, source)
+}
+
+pub fn bench_complete_prefix(mut b: std.perf.Bencher) -> u64 {
+    let source = sample_functions(500)
+    let result = analyze_source(source)
+    let at = source.len()
+    let doc = heme.Document.new("untitled:bench", "python", 1, move source, .Utf16)
+    let checksum: u64 = 0
+    while b.step() {
+        if suggestions(doc, result.index, at) is .Some(list) { checksum += list.items.len() }
+    }
+    checksum
+}

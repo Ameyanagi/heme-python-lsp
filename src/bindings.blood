@@ -1,47 +1,20 @@
 namespace pythonls
 
-priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Token], i: u64) {
+priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Token], i: u64, access: Access) {
     let token = tokens[i]
     let origin = Origin.Bare
     if i > 0 && spelling(source, tokens[i - 1]) == "." {
         // Do not infer types or follow a chain such as lib.C.method.
         if i < 2 || !(tokens[i - 2].kind is .Name) || (i >= 3 && spelling(source, tokens[i - 3]) == ".") { return }
-        origin = .Member(tokens[i - 2].span)
+        origin = .Member { owner: tokens[i - 2].span, access }
     }
     builder.candidates.push(Candidate { span: token.span, scope, origin })
     if origin is .Bare && i + 1 < tokens.len() && spelling(source, tokens[i + 1]) == "." &&
         (i + 2 == tokens.len() || !(tokens[i + 2].kind is .Name)) {
         let at = tokens[i + 1].span.end
-        builder.candidates.push(Candidate { span: Span { start: at, end: at }, scope, origin: .Member(token.span) })
-    }
-}
-
-// Defaults, base classes and annotations refer to the enclosing scope.
-// Parameter names themselves hide outer symbols throughout the function.
-priv fn analyze_header(mut builder: Builder, source: str, parent: u64, child: u64, tokens: [Token], head: Header) {
-    let parameters = false
-    let first = true
-    let expect_name = false
-    for i in (head.name + 1)..head.colon {
-        let token = tokens[i]
-        let word = spelling(source, token)
-        if token.depth == 0 && word == "(" && !head.is_class {
-            parameters = true
-            expect_name = true
-        }
-        if token.depth == 0 && word == ")" { parameters = false }
-        if parameters && token.depth == 1 && word == "," { expect_name = true }
-        if !(token.kind is .Name) { continue }
-        if parameters && token.depth == 1 && expect_name {
-            let binding = if first && builder.scopes[parent].is_class && (word == "self" || word == "cls") {
-                Binding.Receiver(parent)
-            } else { Binding.Other }
-            bind(mut builder, child, word, binding)
-            first = false
-            expect_name = false
-        } else if spelling(source, tokens[i - 1]) == ":" || spelling(source, tokens[i + 1]) != "=" {
-            record_name(mut builder, source, parent, tokens, i)
-        }
+        builder.candidates.push(Candidate {
+            span: Span { start: at, end: at }, scope, origin: .Member { owner: token.span, access: .Read }
+        })
     }
 }
 
@@ -64,48 +37,129 @@ priv fn import_bindings(mut builder: Builder, source: str, scope: u64, tokens: [
     if imported is .Some(name) { bind(mut builder, scope, source[name.start..name.end], .Other) }
 }
 
+// A name is bound only if it is a target. Receivers and subscript
+// expressions are reads even under assignment, augmented assignment or del.
+priv fn targets(mut builder: Builder, source: str, scope: u64, tokens: [Token], access: Access) {
+    let i: u64 = 0
+    while i < tokens.len() {
+        let token = tokens[i]
+        let word = spelling(source, token)
+        if word == "(" || word == "[" {
+            let end = group_end(tokens, i)
+            let subscript = i > 0 && (tokens[i - 1].kind is .Name || closing(source.byte(tokens[i - 1].span.start)))
+            let receiver = end + 1 < tokens.len() &&
+                (spelling(source, tokens[end + 1]) == "." || spelling(source, tokens[end + 1]) == "[")
+            if subscript || receiver {
+                expression(mut builder, source, scope, tokens[(i + 1)..end])
+                i = end + 1
+                continue
+            }
+        } else if token.kind is .Name {
+            let next: view str = if i + 1 == tokens.len() { source[..0] } else { spelling(source, tokens[i + 1]) }
+            if next == "." || next == "[" || next == "(" {
+                record_name(mut builder, source, scope, tokens, i, .Read)
+            } else if i > 0 && spelling(source, tokens[i - 1]) == "." {
+                record_name(mut builder, source, scope, tokens, i, access)
+            } else {
+                bind(mut builder, scope, word, .Other)
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn assignment(word: str) -> bool {
+    match word {
+        "=" | "+=" | "-=" | "*=" | "**=" | "/=" | "//=" | "%=" | "@=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true,
+        _ => false,
+    }
+}
+
 priv fn simple_statement(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
     if tokens.is_empty() { return }
     let first = spelling(source, tokens[0])
-    if first == "class" || first == "def" ||
-        (first == "async" && tokens.len() > 1 && spelling(source, tokens[1]) == "def") { return }
+    if first == "class" || first == "def" || (first == "async" && tokens.len() > 1 &&
+        (spelling(source, tokens[1]) == "def" || spelling(source, tokens[1]) == "class")) { return }
     if first == "import" || first == "from" {
         import_bindings(mut builder, source, scope, tokens)
         return
     }
-    // Locals introduced by a comprehension or lambda do not shadow names in
-    // subsequent statements. Avoid guessing inside these expression scopes.
-    for token in tokens {
-        if !(token.kind is .Name) { continue }
-        let word = spelling(source, token)
-        if word == "lambda" || (word == "for" && token.depth > 0) {
-            if tokens.len() > 1 && tokens[0].kind is .Name && spelling(source, tokens[1]) == "=" {
-                bind(mut builder, scope, first, .Other)
-            }
+    if first == "del" || first == "global" || first == "nonlocal" {
+        targets(mut builder, source, scope, tokens[1..], if first == "del" { .Delete } else { .Write })
+        return
+    }
+    let start: u64 = 0
+    for i in 0..tokens.len() {
+        if tokens[i].depth != 0 { continue }
+        let word = spelling(source, tokens[i])
+        if word == "lambda" { break }
+        if word == ":" {
+            // The entire annotation is an expression. An equals sign after a
+            // qualified or union type starts the value, never a new binding.
+            targets(mut builder, source, scope, tokens[start..i], .Write)
+            let equal = separator(source, tokens, i + 1, 0, "=")
+            expression(mut builder, source, scope, tokens[(i + 1)..equal])
+            if equal < tokens.len() { expression(mut builder, source, scope, tokens[(equal + 1)..]) }
             return
         }
-    }
-    let annotated = tokens.len() > 1 && spelling(source, tokens[1]) == ":"
-    for i in 0..tokens.len() {
-        let token = tokens[i]
-        if !(token.kind is .Name) { continue }
-        let word = spelling(source, token)
-        let prev: view str = if i == 0 { source[..0] } else { spelling(source, tokens[i - 1]) }
-        let next: view str = if i + 1 == tokens.len() { source[..0] } else { spelling(source, tokens[i + 1]) }
-        if next == "=" && token.depth > 0 { continue } // keyword argument
-        let assigned = (next == "=" && !annotated) || next == ":=" || (i == 0 && annotated)
-        let target = (prev == "for" && token.depth == 0) || prev == "as"
-        if assigned || target || first == "global" || first == "nonlocal" || first == "del" {
-            if prev != "." { bind(mut builder, scope, word, .Other) }
-            continue
+        if assignment(word) {
+            targets(mut builder, source, scope, tokens[start..i], .Write)
+            start = i + 1
         }
-        record_name(mut builder, source, scope, tokens, i)
+    }
+    expression(mut builder, source, scope, tokens[start..])
+}
+
+priv fn with_items(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
+    if tokens.is_empty() { return }
+    let items: [Token] = if spelling(source, tokens[0]) == "(" && group_end(tokens, 0) == tokens.len() - 1 {
+        tokens[1..(tokens.len() - 1)]
+    } else { tokens }
+    if items.is_empty() { return }
+    let depth = items[0].depth
+    let start: u64 = 0
+    while start < items.len() {
+        let end = separator(source, items, start, depth, ",")
+        let item = items[start..end]
+        let alias = separator(source, item, 0, depth, "as")
+        expression(mut builder, source, scope, item[..alias])
+        if alias < item.len() { targets(mut builder, source, scope, item[(alias + 1)..], .Write) }
+        start = end + 1
     }
 }
 
+// A control-flow header and its optional inline suite share a lexical scope
+// but have separate binding rules. Never treat "else:" as a type annotation.
+priv fn suite_start(mut builder: Builder, source: str, scope: u64, tokens: [Token]) -> u64 {
+    if tokens.is_empty() { return 0 }
+    let keyword: u64 = if spelling(source, tokens[0]) == "async" { 1 } else { 0 }
+    if keyword >= tokens.len() { return 0 }
+    let head = spelling(source, tokens[keyword])
+    match head {
+        "if" | "elif" | "else" | "while" | "for" | "with" | "try" | "except" | "finally" => (),
+        "match" | "case" => {
+            if tokens.len() < 3 || spelling(source, tokens[1]) == ":" { return 0 }
+        },
+        _ => return 0,
+    }
+    let begin = keyword + 1
+    let colon = separator(source, tokens, begin, 0, ":")
+    if colon == tokens.len() { return 0 }
+    if head == "with" {
+        with_items(mut builder, source, scope, tokens[begin..colon])
+    } else if head == "for" {
+        let boundary = separator(source, tokens[..colon], begin, 0, "in")
+        targets(mut builder, source, scope, tokens[begin..boundary], .Write)
+        if boundary < colon { expression(mut builder, source, scope, tokens[(boundary + 1)..colon]) }
+    } else {
+        expression(mut builder, source, scope, tokens[begin..colon])
+    }
+    colon + 1
+}
+
 priv fn analyze_body(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
-    let start: u64 = 0
-    for i in 0..tokens.len() {
+    let start = suite_start(mut builder, source, scope, tokens)
+    for i in start..tokens.len() {
         if tokens[i].depth == 0 && spelling(source, tokens[i]) == ";" {
             simple_statement(mut builder, source, scope, tokens[start..i])
             start = i + 1

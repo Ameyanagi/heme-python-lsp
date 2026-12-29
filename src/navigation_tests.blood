@@ -124,3 +124,29 @@ test "completion limits can be refined by typing more characters" {
     let items = suggestions(doc, result.index, source.len()).get()?
     assert items.is_incomplete && items.items.len() == 100
 }
+
+test "prefix completion observes lambda defaults, comprehension targets and outer iterables" {
+    let source = r#"def convert(): pass
+def consume(): pass
+x = lambda convert: con
+values = [con(x) for x in consume()]
+names = [con for consume in values]
+items = [convert for convert in con()]
+def apply(callback=lambda name: con(name)): pass
+class Tail: pass
+"#
+    let result = analyze_source(source)
+    let doc = heme.Document.new("untitled:expr", "python", 1, source.clone(), .Utf16)
+    let prefixes = ["con\n", "con(x)", "con for", "con()", "con(name)"]
+    let expected: Vec<Vec<str>> = [["consume"], ["convert", "consume"], ["convert"], ["convert", "consume"], ["convert", "consume"]]
+    for i in 0..prefixes.len() {
+        let at = source.find(prefixes[i])? + 3
+        let list = suggestions(doc, result.index, at).get()?
+        let labels = [item.label.clone() for item in list.items]
+        assert labels == expected[i]
+    }
+    let cursor: u64 = 0
+    let symbols = outline(doc, result.index, 0, mut cursor)
+    assert symbols.len() == 4 && symbols[3].name == "Tail" && symbols[3].kind == .Class
+    assert symbols[2].children.is_empty()
+}
