@@ -1,0 +1,155 @@
+namespace pythonls
+
+// A hit points to one definition in this snapshot. Keep unresolved candidates
+// for prefix completion, including sites where a user has only typed "self.".
+priv struct Index {
+    definitions: Vec<Definition> = []
+    hits: Vec<Hit> = []
+    scopes: Vec<Scope> = []
+    candidates: Vec<Candidate> = []
+}
+
+priv struct Definition {
+    name: Span
+    signature: Span
+    end: u64
+    summary: Option<Span> = .None
+    is_class: bool
+}
+
+@derive(Copy)
+priv struct Hit {
+    span: Span
+    id: u64
+}
+
+priv fn hit_at(index: Index, at: u64) -> Option<Hit> {
+    let i = std.slice.partition_point(index.hits, |hit| { hit.span.end <= at })
+    if i >= index.hits.len() || index.hits[i].span.start > at { return .None }
+    .Some(index.hits[i])
+}
+
+@derive(Copy)
+priv enum Binding {
+    Symbol { id: u64 }
+    Receiver { class_scope: u64 }
+    Other
+}
+
+priv struct Scope {
+    parent: u64 = 0
+    indent: u64 = 0
+    depth: u64 = 0
+    is_class: bool = false
+    names: Map<str, Binding> = Map.new<str, Binding>()
+}
+
+@derive(Copy)
+priv enum Origin {
+    Declaration { id: u64 }
+    Bare
+    Member { owner: Span }
+}
+
+@derive(Copy)
+priv struct Candidate {
+    span: Span
+    scope: u64
+    origin: Origin
+}
+
+priv struct Builder {
+    definitions: Vec<Definition> = []
+    candidates: Vec<Candidate> = []
+    // Scope zero is the module. Definition i introduces scope i + 1.
+    scopes: Vec<Scope> = [Scope {}]
+    current: u64 = 0
+    last_end: u64 = 0
+    waiting: bool = false
+}
+
+priv fn bind(mut builder: Builder, scope: u64, name: view str, binding: Binding) {
+    // A second binding (including a variable or an import) makes uses
+    // ambiguous. Keep each declaration navigable in its own right.
+    if builder.scopes[scope].names.contains(name) {
+        builder.scopes[scope].names.insert(name.to_owned(), .Other)
+    } else {
+        builder.scopes[scope].names.insert(name.to_owned(), binding)
+    }
+}
+
+priv fn lookup(scopes: [Scope], start: u64, name: str) -> Option<Binding> {
+    let scope = start
+    loop {
+        // Method bodies do not inherit class attributes as lexical names.
+        if scope == start || !scopes[scope].is_class {
+            if scopes[scope].names.get_view(name) is .Some(binding) { return .Some(binding) }
+        }
+        if scope == 0 { return .None }
+        scope = scopes[scope].parent
+    }
+}
+
+priv fn member_scope(scopes: [Scope], scope: u64, owner: str) -> Option<u64> {
+    match lookup(scopes, scope, owner)? {
+        .Receiver(class_scope) => .Some(class_scope),
+        .Symbol(id) => if scopes[id + 1].is_class { .Some(id + 1) } else { .None },
+        .Other => .None,
+    }
+}
+
+priv fn resolve(builder: Builder, source: str, candidate: Candidate) -> Option<u64> {
+    let name = source[candidate.span.start..candidate.span.end]
+    match candidate.origin {
+        .Declaration(id) => .Some(id),
+        .Bare => {
+            let .Symbol(id) = lookup(builder.scopes, candidate.scope, name)? else { return .None }
+            .Some(id)
+        },
+        .Member(owner) => {
+            let scope = member_scope(builder.scopes, candidate.scope, source[owner.start..owner.end])?
+            let .Symbol(id) = builder.scopes[scope].names.get_view(name)? else { return .None }
+            .Some(id)
+        },
+    }
+}
+
+priv struct Analysis {
+    index: Index
+    problems: Vec<Problem>
+}
+
+priv fn analyze_source(source: str) -> Analysis {
+    let builder = Builder {}
+    let scan = Scanner {}
+    while scan.at < source.len() {
+        let stmt = next_statement(source, mut scan)
+        if scan.limited { break }
+        if stmt.tokens.is_empty() { continue }
+        analyze_statement(mut builder, source, stmt, mut scan)
+        if scan.limited { break }
+    }
+    if scan.limited {
+        let problem = Problem {
+            span: Span { start: 0, end: 0 }
+            code: "analysis-limit"
+            message: "Python indexing skipped because this file exceeds the token or nesting limit"
+        }
+        return Analysis { index: Index {}, problems: [move problem] }
+    }
+    if builder.waiting { missing_body(builder, mut scan.problems) }
+    close_scopes(mut builder, 0)
+    // Resolve after the last declaration so forward calls and shadowing are
+    // independent of the order in which the editor requests navigation.
+    let hits: Vec<Hit> = []
+    for candidate in builder.candidates {
+        if resolve(builder, source, candidate) is .Some(id) {
+            hits.push(Hit { span: candidate.span, id })
+        }
+    }
+    let index = Index {
+        definitions: move builder.definitions, hits
+        scopes: move builder.scopes, candidates: move builder.candidates
+    }
+    Analysis { index, problems: move scan.problems }
+}

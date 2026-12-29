@@ -1,0 +1,126 @@
+namespace pythonls
+
+test "the hierarchical outline encloses complete suites with distinct name selections" {
+    let source = r#"class Reader:
+    def read(self):
+        def parse(data):
+            return data
+        return parse("abc")
+
+    async def close(self): pass
+def helper(): pass
+"#
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source(source))?
+    let answer = server.handle(SYMBOLS)?
+    let roots = std.json.Cursor.new(answer[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert roots.len() == 2
+    let reader = roots[0]
+    assert reader.name == "Reader" && reader.kind == .Class
+    assert reader.selection_range == on_line(0, 6, 12)
+    assert reader.range.start == point(0, 0)
+    assert reader.range.end == point(6, 31)
+    assert reader.children.len() == 2
+    let read = reader.children[0]
+    assert read.kind == .Method && read.name == "read"
+    assert read.range.start == point(1, 4)
+    assert read.range.end == point(4, 27)
+    assert read.selection_range == on_line(1, 8, 12)
+    assert read.detail == .Some("(self)")
+    assert reader.range.contains_range(read.range)
+    assert read.children.len() == 1
+    assert read.children[0].kind == .Function
+    assert read.children[0].name == "parse"
+    assert read.range.contains_range(read.children[0].range)
+    assert reader.children[1].name == "close"
+    assert roots[1].kind == .Function && roots[1].name == "helper"
+    assert roots[1].range == on_line(7, 0, 18)
+}
+
+test "completing a Unicode prefix in the middle of a word replaces the whole token" {
+    let source = "def 計算(n):\n    '''Compute it.'''\n    return n\n'🚀'; 計xx\n"
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source(source))?
+    let answer = server.handle(query("completion", 3, 7))?
+    let list = std.json.Cursor.new(answer[0]).field("result")?.decode<heme.CompletionList>()?
+    assert !list.is_incomplete && list.items.len() == 1
+    let item = list.items[0]
+    assert item.kind == .Function && item.label == "計算"
+    assert item.detail == .Some("def 計算(n):")
+    assert item.documentation == .Some("Compute it.")
+    let edit = item.text_edit.clone().get()?
+    assert edit.new_text == "計算"
+    assert edit.range == on_line(3, 6, 9)
+}
+
+test "only visible unambiguous symbols are suggested and strings and comments stay silent" {
+    let source = r#"def start(): pass
+def stack(): pass
+def stack(): pass
+class Status: pass
+def outer(start):
+    def stage(): pass
+    sta
+sta
+Sta
+"sta"
+# sta
+other.sta
+"#
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source(source))?
+    let inside = server.handle(query("completion", 6, 7))?
+    let local = std.json.Cursor.new(inside[0]).field("result")?.decode<heme.CompletionList>()?
+    assert local.items.len() == 1 && local.items[0].label == "stage"
+    let outside = server.handle(query("completion", 7, 3))?
+    let top = std.json.Cursor.new(outside[0]).field("result")?.decode<heme.CompletionList>()?
+    assert top.items.len() == 1 && top.items[0].label == "start"
+    let classes = server.handle(query("completion", 8, 3))?
+    let class_list = std.json.Cursor.new(classes[0]).field("result")?.decode<heme.CompletionList>()?
+    assert class_list.items.len() == 1 && class_list.items[0].kind == .Class
+    for line in 9..12 {
+        let empty = server.handle(query("completion", line, 9))?
+        std.json.Cursor.new(empty[0]).field("result")?.as_null()?
+    }
+}
+
+test "receiver dot completion has a zero-width edit and stays in the correct class" {
+    let source = r#"class A:
+    def first(self): pass
+    def run(self): self.
+class B:
+    def final(self): pass
+A.fi
+"#
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source(source))?
+    let request = query("completion", 2, 24).replace(r#""position":"#, r#""context":{"triggerKind":2,"triggerCharacter":"."},"position":"#)
+    let answer = server.handle(request)?
+    let list = std.json.Cursor.new(answer[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 2
+    assert list.items[0].label == "first" && list.items[1].label == "run"
+    assert list.items[0].kind == .Method
+    let edit = list.items[0].text_edit.clone().get()?
+    assert edit.range == on_line(2, 24, 24)
+    let qualified = server.handle(query("completion", 5, 4))?
+    let matched = std.json.Cursor.new(qualified[0]).field("result")?.decode<heme.CompletionList>()?
+    assert matched.items.len() == 1 && matched.items[0].label == "first"
+}
+
+test "completion limits can be refined by typing more characters" {
+    let source = ""
+    for i in 0..101 { source.push("def entry$i(): pass\n") }
+    source.push("entry")
+    let doc = heme.Document.new("untitled:limit", "python", 1, source.clone(), .Utf16)
+    let result = analyze_source(source)
+    let items = suggestions(doc, result.index, source.len()).get()?
+    assert items.is_incomplete && items.items.len() == 100
+}

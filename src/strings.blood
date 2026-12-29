@@ -1,0 +1,119 @@
+namespace pythonls
+
+priv fn quote(b: u8) -> bool { b == '"' || b == '\'' }
+
+priv fn line_break(b: u8) -> bool { b == '\n' || b == '\r' }
+
+priv fn after_break(source: str, at: u64) -> u64 {
+    if source.byte(at) == '\r' && at + 1 < source.len() && source.byte(at + 1) == '\n' {
+        return at + 2
+    }
+    at + 1
+}
+
+priv fn comment_end(source: str, at: u64) -> u64 {
+    std.bytes.find_byte2(source, at, source.len(), '\n', '\r')
+}
+
+// A prefix belongs to a string only when immediately adjacent to its opening quote.
+priv fn string_prefix(word: str) -> bool {
+    if word.len() > 2 { return false }
+    match std.text.ascii_lower_str(word) {
+        "b" | "r" | "u" | "f" | "t" | "br" | "rb" | "fr" | "rf" | "tr" | "rt" => true,
+        _ => false,
+    }
+}
+
+priv fn interpolated(source: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let start = at
+    while start > 0 && std.text.is_ascii_alpha(source.byte(start - 1)) {
+        start -= 1
+        if at - start > 2 { return false }
+    }
+    if start > 0 && (source.byte(start - 1) >= 128 || source.byte(start - 1) == '_') { return false }
+    if start == at { return false }
+    let first = std.text.ascii_lower(source.byte(start))
+    let last = std.text.ascii_lower(source.byte(at - 1))
+    if first == 'f' || first == 't' { return at - start == 1 || last == 'r' }
+    first == 'r' && (last == 'f' || last == 't')
+}
+
+priv fn triple(source: str, at: u64, mark: u8) -> bool {
+    at + 2 < source.len() && source.byte(at + 1) == mark && source.byte(at + 2) == mark
+}
+
+@derive(Copy)
+priv struct Literal {
+    end: u64
+    closed: bool
+    limited: bool = false
+}
+
+// Inside a replacement field, '#' starts a comment in the expression but is
+// ordinary text in a format specifier such as f"{n:#08x}".
+priv fn replacement(source: str, opening: u64, level: u64) -> Literal {
+    if level >= 32 { return Literal { end: source.len(), closed: false, limited: true } }
+    let depth: u64 = 0
+    let spec = false
+    let i = opening + 1
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == '}' && depth == 0 { return Literal { end: i + 1, closed: true } }
+        if spec {
+            if b == '{' {
+                let nested = replacement(source, i, level + 1)
+                if !nested.closed { return nested }
+                i = nested.end
+                continue
+            }
+        } else if b == '#' {
+            i = comment_end(source, i)
+            continue
+        } else if quote(b) {
+            let nested = literal(source, i, level + 1)
+            if !nested.closed { return nested }
+            i = nested.end
+            continue
+        } else if b == ':' && depth == 0 { spec = true }
+        else if opening_delimiter(b) { depth += 1 }
+        else if closing(b) && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    Literal { end: i, closed: false }
+}
+
+// Keep formatted literals opaque, including nested strings and their fields.
+// The recursion limit bounds the native stack on incomplete input.
+priv fn literal(source: str, opening: u64, level: u64) -> Literal {
+    if level >= 32 { return Literal { end: source.len(), closed: false, limited: true } }
+    let mark = source.byte(opening)
+    let width: u64 = if triple(source, opening, mark) { 3 } else { 1 }
+    let formatted = interpolated(source, opening)
+    let i = opening + width
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == mark && (width == 1 || triple(source, i, mark)) {
+            return Literal { end: i + width, closed: true }
+        } else if b == '\\' && i + 1 < source.len() {
+            let next = source.byte(i + 1)
+            if line_break(next) {
+                i = after_break(source, i + 1)
+                continue
+            }
+            if !formatted || next != '{' { i += 1 }
+        } else if width == 1 && line_break(b) {
+            break
+        } else if formatted && b == '{' {
+            if i + 1 < source.len() && source.byte(i + 1) == '{' { i += 1 }
+            else {
+                let field = replacement(source, i, level + 1)
+                if !field.closed { return field }
+                i = field.end
+                continue
+            }
+        }
+        i += 1
+    }
+    Literal { end: i, closed: false }
+}

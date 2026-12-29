@@ -1,0 +1,96 @@
+namespace pythonls
+
+priv fn method(index: Index, id: u64) -> bool {
+    index.scopes[index.scopes[id + 1].parent].is_class
+}
+
+// Definitions are in source order. Consume each subtree in one pass, using
+// the same enclosing scopes that disambiguate references to nested names.
+priv fn outline(doc: heme.Document, index: Index, parent: u64, mut cursor: u64) -> Vec<heme.DocumentSymbol> {
+    let symbols: Vec<heme.DocumentSymbol> = []
+    while cursor < index.definitions.len() && index.scopes[cursor + 1].parent == parent {
+        let id = cursor
+        cursor += 1
+        let symbol = index.definitions[id]
+        let children = outline(doc, index, id + 1, mut cursor)
+        let .Some(range) = doc.range(symbol.signature.start, symbol.end) else { continue }
+        let .Some(selection) = doc.range(symbol.name.start, symbol.name.end) else { continue }
+        let kind: heme.SymbolKind = if symbol.is_class { .Class }
+            else if method(index, id) { .Method }
+            else { .Function }
+        let detail = Span { start: symbol.name.end, end: symbol.signature.end - 1 }
+        symbols.push(heme.DocumentSymbol {
+            name: doc.text()[symbol.name.start..symbol.name.end].clone()
+            kind, range, selection_range: selection, children
+            detail: if detail.start < detail.end { .Some(describe(doc.text(), detail, 160)) } else { .None }
+        })
+    }
+    symbols
+}
+
+priv fn document_symbols(mut state: Python, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+    let .Some(index) = state.indexes.get_view(ctx.document.uri()) else { return .Empty }
+    let cursor: u64 = 0
+    .Value(outline(ctx.document, index, 0, mut cursor))
+}
+
+priv fn completion_item(index: Index, id: u64, source: str, range: heme.Range) -> heme.CompletionItem {
+    let symbol = index.definitions[id]
+    let kind: heme.CompletionKind = if symbol.is_class { .Class }
+        else if method(index, id) { .Method }
+        else { .Function }
+    let label = source[symbol.name.start..symbol.name.end].clone()
+    let edit = heme.TextEdit { range, new_text: label.clone() }
+    let item = heme.CompletionItem {
+        label, kind, text_edit: .Some(edit), detail: .Some(describe(source, symbol.signature, 256))
+    }
+    if symbol.summary is .Some(line) { item.documentation = .Some(describe(source, line, 256)) }
+    item
+}
+
+// Offer names only at scanned identifiers and recognized receiver dots. A
+// cursor inside a comment, literal or declaration has no completion site.
+priv fn suggestions(doc: heme.Document, index: Index, at: u64) -> Option<heme.CompletionList> {
+    let i = std.slice.partition_point(index.candidates, |site| { site.span.end < at })
+    if i == index.candidates.len() { return .None }
+    let site = index.candidates[i]
+    if site.span.start > at || site.origin is .Declaration { return .None }
+    if site.span.start == at && site.origin is .Bare { return .None }
+    let range = doc.range(site.span.start, site.span.end)?
+    let prefix = doc.text()[site.span.start..at]
+    let scope = site.scope
+    if site.origin is .Member(owner) {
+        scope = member_scope(index.scopes, scope, doc.text()[owner.start..owner.end])?
+    }
+    let result = heme.CompletionList { items: [] }
+    loop {
+        let frame = index.scopes[scope]
+        if site.origin is .Member || scope == site.scope || !frame.is_class {
+            for name in frame.names.keys_view() {
+                if !name.starts_with(prefix) { continue }
+                let .Some(.Symbol(id)) = frame.names.get_view(name) else { continue }
+                if site.origin is .Bare {
+                    let .Some(.Symbol(visible)) = lookup(index.scopes, site.scope, name) else { continue }
+                    if visible != id { continue }
+                }
+                if result.items.len() == 100 {
+                    result.is_incomplete = true
+                    return .Some(move result)
+                }
+                result.items.push(completion_item(index, id, doc.text(), range))
+            }
+        }
+        if scope == 0 || site.origin is .Member { break }
+        scope = frame.parent
+    }
+    .Some(move result)
+}
+
+priv fn completion(mut state: Python, ctx: heme.Context, pos: heme.Position, _trigger: heme.CompletionTrigger)
+    -> heme.Answer<heme.CompletionList> {
+    let doc = ctx.document
+    let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
+    let .Some(at) = doc.offset_at(pos) else { return .Empty }
+    let .Some(list) = suggestions(doc, index, at) else { return .Empty }
+    .Value(move list)
+}

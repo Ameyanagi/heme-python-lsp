@@ -1,0 +1,180 @@
+namespace pythonls
+
+// Byte spans always refer to the exact immutable Heme snapshot being indexed.
+@derive(Copy, Eq, Show)
+priv struct Span { start: u64, end: u64 }
+
+@derive(Copy)
+priv enum Kind { Name, String, Other }
+
+@derive(Copy)
+priv struct Token {
+    span: Span
+    kind: Kind
+    depth: u64
+}
+
+priv fn spelling(source: str, token: Token) -> view str from { source } {
+    source[token.span.start..token.span.end]
+}
+
+priv struct Problem {
+    span: Span
+    code: str
+    message: str
+}
+
+priv fn report(mut problems: Vec<Problem>, span: Span, move code: str, move message: str) {
+    if problems.len() < 64 { problems.push(Problem { span, code, message }) }
+}
+
+priv struct Scanner {
+    at: u64 = 0
+    count: u64 = 0
+    problems: Vec<Problem> = []
+    limited: bool = false
+}
+
+priv struct Statement {
+    indent: u64 = 0
+    tokens: Vec<Token> = []
+    broken: bool = false
+}
+
+priv fn name_width(source: str, at: u64, first: bool) -> u64 {
+    let b = source.byte(at)
+    if b == '_' || std.text.is_ascii_alpha(b) || (!first && std.text.is_ascii_digit(b)) { return 1 }
+    if b < 128 { return 0 }
+    let ch = std.text.decode_char(source, at)
+    if std.text.is_alphabetic(ch.c) { return ch.len }
+    // Include decomposed accents in the same token. This is a lexical
+    // approximation, not Python's normalized XID_Start/XID_Continue tables.
+    if !first && (std.text.is_alphanumeric(ch.c) || std.text.char_width(ch.c) == 0 || ch.c == 0xb7) {
+        return ch.len
+    }
+    0
+}
+
+priv fn name_end(source: str, start: u64) -> u64 {
+    let i = start
+    while i < source.len() {
+        let width = name_width(source, i, i == start)
+        if width == 0 { break }
+        i += width
+    }
+    i
+}
+
+priv fn punctuation_end(source: str, start: u64) -> u64 {
+    let b = source.byte(start)
+    if b >= 128 { return start + std.text.decode_char(source, start).len }
+    if std.text.is_ascii_digit(b) {
+        // Keep suffixes of hex, exponent and imaginary literals out of the name index.
+        let i = start + 1
+        while i < source.len() {
+            let next = source.byte(i)
+            if !std.text.is_ascii_digit(next) && !std.text.is_ascii_alpha(next) && next != '_' { break }
+            i += 1
+        }
+        return i
+    }
+    if start + 1 < source.len() {
+        let next = source.byte(start + 1)
+        if next == '=' && (b == '=' || b == '<' || b == '>' || b == '!' || b == ':') { return start + 2 }
+        if b == '-' && next == '>' { return start + 2 }
+    }
+    start + 1
+}
+
+priv fn opening_delimiter(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+priv fn closing(b: u8) -> bool { b == ')' || b == ']' || b == '}' }
+
+priv fn matches(left: u8, right: u8) -> bool {
+    (left == '(' && right == ')') || (left == '[' && right == ']') || (left == '{' && right == '}')
+}
+
+// A logical statement can cross physical lines through bracket nesting,
+// explicit continuation or a multiline literal. Never count their indentation.
+priv fn next_statement(source: str, mut scan: Scanner) -> Statement {
+    let stmt = Statement {}
+    let brackets: Vec<Span> = []
+    let i = scan.at
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == ' ' || b == '\t' || b == 12 {
+            if stmt.tokens.is_empty() {
+                if b == '\t' { stmt.indent += 8 - stmt.indent % 8 }
+                else if b == 12 { stmt.indent = 0 }
+                else { stmt.indent += 1 }
+            }
+            i += 1
+            continue
+        }
+        if b == '#' {
+            i = comment_end(source, i)
+            continue
+        }
+        if line_break(b) {
+            i = after_break(source, i)
+            if !stmt.tokens.is_empty() && brackets.is_empty() { break }
+            if stmt.tokens.is_empty() { stmt.indent = 0 }
+            continue
+        }
+        if b == '\\' && i + 1 < source.len() && line_break(source.byte(i + 1)) {
+            i = after_break(source, i + 1)
+            continue
+        }
+
+        scan.count += 1
+        if scan.count > 250000 {
+            scan.limited = true
+            break
+        }
+        let start = i
+        let kind = Kind.Other
+        let depth = brackets.len()
+        i = name_end(source, start)
+        if i > start { kind = .Name }
+        if i < source.len() && quote(source.byte(i)) && (start == i || string_prefix(source[start..i])) {
+            let quoted = literal(source, i, 0)
+            if quoted.limited {
+                scan.limited = true
+                break
+            }
+            if !quoted.closed {
+                let width: u64 = if triple(source, i, source.byte(i)) { 3 } else { 1 }
+                report(mut scan.problems, Span { start: i, end: i + width }, "unterminated-string", "Unterminated string literal")
+                stmt.broken = true
+            }
+            i = quoted.end
+            kind = .String
+        } else if start == i {
+            i = punctuation_end(source, start)
+            let span = Span { start, end: i }
+            if opening_delimiter(b) { brackets.push(span) }
+            if closing(b) {
+                let closer = source[start..i]
+                if brackets.try_pop() is .Some(left) {
+                    depth = brackets.len()
+                    if !matches(source.byte(left.start), b) {
+                        let opener = source[left.start..left.end]
+                        report(mut scan.problems, span, "mismatched-bracket", "Closing '$closer' does not match '$opener'")
+                        stmt.broken = true
+                    }
+                } else {
+                    report(mut scan.problems, span, "unexpected-bracket", "Unexpected closing '$closer'")
+                    stmt.broken = true
+                }
+            }
+        }
+        stmt.tokens.push(Token { span: Span { start, end: i }, kind, depth })
+    }
+    if !brackets.is_empty() {
+        let span = brackets[brackets.len() - 1]
+        let opener = source[span.start..span.end]
+        report(mut scan.problems, span, "unclosed-bracket", "Unclosed '$opener'")
+        stmt.broken = true
+    }
+    scan.at = i
+    stmt
+}

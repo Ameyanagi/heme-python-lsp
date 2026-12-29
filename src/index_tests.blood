@@ -1,0 +1,223 @@
+namespace pythonls
+
+priv fn ids(index: Index) -> Vec<u64> { [hit.id for hit in index.hits] }
+
+priv fn snippet(source: str, span: Span) -> view str from { source } { source[span.start..span.end] }
+
+test "declarations and forward references include exact names, headers and a docstring line" {
+    let source = r####"greet("you")
+@register
+async def greet(
+    name: str = "# not a comment",
+) -> str:
+    """
+    A short greeting.
+    More detail in the second line.
+    """
+    return f"Hello, {name}!"
+
+class Greeter(Base):
+    'An example'
+    pass
+Greeter()
+"####
+    let result = analyze_source(source)
+    let index = result.index
+    assert result.problems.is_empty()
+    assert ids(index) == [0u64, 0, 1, 1]
+    let greet = index.definitions[0]
+    assert snippet(source, greet.name) == "greet"
+    assert snippet(source, greet.signature) == "async def greet(\n    name: str = \"# not a comment\",\n) -> str:"
+    assert snippet(source, greet.summary.get()?) == "A short greeting."
+    let greeter = index.definitions[1]
+    assert snippet(source, greeter.signature) == "class Greeter(Base):"
+    assert snippet(source, greeter.summary.get()?) == "An example"
+    assert hit_at(index, 0).get()?.span == Span { start: 0, end: 5 }
+    assert hit_at(index, 4).get()?.id == 0
+    assert hit_at(index, 5).is_none()
+    assert hit_at(index, source.find("Hello")?).is_none()
+}
+
+test "a duplicate blocks uses without mixing declarations or diagnosing overloads" {
+    let source = r#"def convert(a): ...
+def convert(a, b): ...
+convert(1)
+def other():
+    def convert(x): return x
+    return convert(1)
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 3]
+    assert hit_at(result.index, source.find("convert(1)")?).is_none()
+}
+
+test "nested declarations shadow outer names in their own body only" {
+    let source = r#"def f(): ...
+def outer():
+    f()
+    def f(): return f()
+    return f
+f()
+def second():
+    return f()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 2, 2, 2, 0, 3, 0]
+}
+
+test "unqualified calls in methods skip the class scope and qualified methods stay distinct" {
+    let source = r#"def run(): ...
+class A:
+    def run(self):
+        run()
+        self.run()
+    @classmethod
+    def all(cls): cls.run()
+class B:
+    def run(self): self.run()
+A.run()
+B.run()
+unknown.run()
+pkg.A.run()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 0, 2, 3, 2, 4, 5, 5, 1, 2, 4, 5]
+}
+
+test "a parameter shadows uses in the body but defaults and annotations see the outer scope" {
+    let source = r#"class Foo: pass
+def f(Foo: Foo = Foo(), *, option: Foo = None) -> Foo:
+    return Foo()
+def g(*Foo, **kw): return Foo
+f(Foo=Foo())
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 0, 0, 0, 0, 2, 1, 0]
+}
+
+test "simple local rebinding, imports, keyword labels, numbers and attributes are not uses" {
+    let source = r#"def f(): pass
+def a():
+    f = g
+    return f()
+def b():
+    from module import f
+    f()
+def c():
+    import some as f
+    f()
+def d():
+    from module import f as alias
+    f()
+def e():
+    for f in things: f()
+obj.f()
+other(f=1)
+if f == 1: pass
+def e3(): pass
+def xAB(): pass
+def r(): pass
+1e3 + 0xAB
+r"f()"
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 0, 5, 0, 6, 7, 8]
+}
+
+test "high confidence declaration diagnostics point at concrete tokens" {
+    let source = "def run() # forgotten colon\nclass A\nclass B:\n# comment\npass\ndef unfinished():\n"
+    let result = analyze_source(source)
+    assert result.problems.len() == 4
+    for i in 0..2 {
+        assert result.problems[i].code == "missing-colon"
+        assert result.problems[i + 2].code == "missing-body"
+        assert snippet(source, result.problems[i + 2].span) == ":"
+    }
+    assert snippet(source, result.problems[0].span) == ")"
+    assert snippet(source, result.problems[1].span) == "A"
+}
+
+test "decorators, overloaded definitions, colons in strings and dictionaries avoid spurious errors" {
+    let source = r####"@overload
+def evaluate(x: str = "x:#"): ...
+@overload
+def evaluate(x: dict = {"k": (1, 2)}): ...
+class Container[T](list[T]):
+    # blank/comment lines are not statements
+
+    value: T
+    def get(self) -> T: return self.value
+"####
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert result.index.definitions.len() == 4
+    assert snippet(source, result.index.definitions[1].signature) == "def evaluate(x: dict = {\"k\": (1, 2)}):"
+}
+
+test "deeply nested declarations fail closed without a partial index" {
+    let source = ""
+    for i in 0..129 {
+        for _ in 0..i { source.push(" ") }
+        source.push("def child():\n")
+    }
+    let result = analyze_source(source)
+    assert result.problems.len() == 1
+    assert result.problems[0].code == "analysis-limit"
+    assert result.index.hits.is_empty()
+}
+
+test "annotated assignments do not rebind the annotation type" {
+    let source = "class Item: pass\nitem: Item = Item()\nother: Item\nItem()\n"
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 0, 0, 0, 0]
+}
+
+test "a lambda argument and aliased dotted import do not hide unrelated names" {
+    let source = "def f(): pass\nclass Lib: pass\nx = lambda f=None: f\nimport Lib.other as dep\nf()\nLib()\n"
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 0, 1]
+}
+
+test "incomplete declarations do not masquerade as uses of another declaration" {
+    let source = "class A: pass\nclass A\ndef old(): ...\ndef old("
+    let result = analyze_source(source)
+    assert ids(result.index) == [0u64, 1]
+}
+
+@tag("property")
+test "partial Python snapshots keep spans ordered, in bounds and on scalar boundaries" (seed: u64, mut t: std.Tape) {
+    let pieces = ["def ", "async def ", "class ", "f", "f(", "self.", "import ", " as ", ": ", "()", ":", "=", "()", "[", "{", "}",
+        ")", "]", "'", "\"", "'''", "f\"", "f'{", "#", "# note\n", "0xAB", "\r", "\n", "\r\n", "\\", "\t", "   ",
+        "α", "明", "é", "🔬", "\u{0}", ";", " ", ".x", " * ", "pass", " -> "]
+    let source = "def f(): pass\n"
+    for _ in 0..t.pick(64) { source.push(pieces[t.pick(pieces.len())]) }
+    let result = analyze_source(source)
+    let index = result.index
+    for problem in result.problems {
+        assert problem.span.start <= problem.span.end && problem.span.end <= source.len()
+        assert source.is_char_boundary(problem.span.start) && source.is_char_boundary(problem.span.end)
+    }
+    let previous: u64 = 0
+    for candidate in index.candidates {
+        let span = candidate.span
+        assert candidate.scope < index.scopes.len()
+        assert span.start >= previous && span.start <= span.end && span.end <= source.len()
+        assert source.is_char_boundary(span.start) && source.is_char_boundary(span.end)
+        previous = span.end
+    }
+    for hit in index.hits {
+        let symbol = index.definitions[hit.id]
+        assert snippet(source, hit.span) == snippet(source, symbol.name)
+        assert hit_at(index, hit.span.start).get()?.id == hit.id
+        assert symbol.signature.start <= symbol.name.start && symbol.name.end < symbol.signature.end
+        assert symbol.signature.end <= symbol.end && symbol.end <= source.len()
+        assert source.is_char_boundary(symbol.end)
+    }
+}

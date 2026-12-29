@@ -1,0 +1,24 @@
+{
+  "name": "heme-python",
+  "displayName": "Heme Python",
+  "description": "Local Python declaration navigation, completion and structural diagnostics from Blood and Heme.",
+  "version": "0.1.0",
+  "publisher": "heme-local",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ameyanagi/heme-python-lsp.git"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:python"],
+  "main": "./extension.cjs",
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

@@ -1,0 +1,94 @@
+namespace pythonls
+
+priv fn words(source: str, stmt: Statement) -> Vec<str> {
+    [spelling(source, token).to_owned() for token in stmt.tokens if token.kind is .Name]
+}
+
+test "nested comments, prefixes and quotes stay opaque across physical lines" {
+    let source = r####"# def fake(): ]
+answer = (run(") #", r'a\'b', b'fake', FR"{{}} {data["foo"]}", t"{bar()}")  # ]
+  + '''line 1:
+def hidden(): {'''
+  + """[fake()]""")
+next()
+"####
+    let scan = Scanner {}
+    let first = next_statement(source, mut scan)
+    assert words(source, first) == ["answer", "run"]
+    assert first.indent == 0
+    assert !first.broken
+    assert words(source, next_statement(source, mut scan)) == ["next"]
+    assert scan.problems.is_empty()
+    assert scan.at == source.len()
+}
+
+test "a formatted literal can contain a quoted brace, nested f-string and a comment" {
+    let source = r####"text = f"""{f'{func("}")}'} {func(
+       "name" # a } here is ignored
+    )}"""
+"####
+    let scan = Scanner {}
+    let stmt = next_statement(source, mut scan)
+    assert words(source, stmt) == ["text"]
+    assert !stmt.broken
+    assert scan.at == source.len()
+}
+
+test "logical lines handle CRLF, escaped breaks, tabs, accents and trailing comments" {
+    let source = "  # α(\r\n\tdef _表é2(é, \r b=1e5): \\\r\n   return café(é) # )\rpass"
+    let scan = Scanner {}
+    let first = next_statement(source, mut scan)
+    assert first.indent == 8
+    assert words(source, first) == ["def", "_表é2", "é", "b", "return", "café", "é"]
+    assert words(source, next_statement(source, mut scan)) == ["pass"]
+    assert scan.problems.is_empty()
+}
+
+test "broken strings and closing brackets recover on a new logical line" {
+    let source = "x = 'unfinished\ny = (1]\nz = } # ]\nnext()\n["
+    let scan = Scanner {}
+    for _ in 0..3 { assert next_statement(source, mut scan).broken }
+    assert words(source, next_statement(source, mut scan)) == ["next"]
+    assert next_statement(source, mut scan).broken
+    assert scan.problems.len() == 4
+    assert scan.problems[0].code == "unterminated-string"
+    assert scan.problems[0].span == Span { start: 4, end: 5 }
+    assert scan.problems[1].code == "mismatched-bracket"
+    assert scan.problems[2].code == "unexpected-bracket"
+    assert scan.problems[3].code == "unclosed-bracket"
+}
+
+test "unterminated triple quotes mark only the opening delimiter" {
+    let source = "rf'''before\n# still a string\ndef fake():\n"
+    let scan = Scanner {}
+    let stmt = next_statement(source, mut scan)
+    assert words(source, stmt).is_empty()
+    assert stmt.broken
+    assert scan.problems.len() == 1
+    assert scan.problems[0].span == Span { start: 2, end: 5 }
+}
+
+test "excess diagnostics and interpolation nesting are bounded" {
+    let source = ""
+    for _ in 0..100 { source.push("]\n") }
+    let scan = Scanner {}
+    while scan.at < source.len() { let _ = next_statement(source, mut scan) }
+    assert scan.problems.len() == 64
+    let deep = ""
+    for _ in 0..40 { deep.push("f'{") }
+    let nested = Scanner {}
+    let _ = next_statement(deep, mut nested)
+    assert nested.limited
+}
+
+test "format specifiers are literal text, including hash signs, quotes and nested fields" {
+    let source = r####"value = f"{n:#08x} {amount:#>{width}.{precision}f} {item:'>10}"
+if"{": check()
+"####
+    let scan = Scanner {}
+    let first = next_statement(source, mut scan)
+    assert !first.broken
+    assert words(source, first) == ["value"]
+    assert words(source, next_statement(source, mut scan)) == ["if", "check"]
+    assert scan.problems.is_empty()
+}

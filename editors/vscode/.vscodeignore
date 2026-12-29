@@ -1,0 +1,7 @@
+.vscodeignore
+test.cjs
+package-lock.json
+node_modules/**/*.ts
+node_modules/**/*.map
+node_modules/**/README.md
+node_modules/**/eslint.config.js

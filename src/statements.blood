@@ -1,0 +1,112 @@
+namespace pythonls
+
+@derive(Copy)
+priv struct Header {
+    name: u64
+    colon: u64
+    is_class: bool
+}
+
+priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Option<Header> {
+    let tokens = stmt.tokens
+    let keyword: u64 = if spelling(source, tokens[0]) == "async" { 1 } else { 0 }
+    let name = keyword + 1
+    if name >= tokens.len() || !(tokens[name].kind is .Name) { return .None }
+    let is_class = spelling(source, tokens[keyword]) == "class"
+    if !is_class && spelling(source, tokens[keyword]) != "def" { return .None }
+    let parameters = false
+    for i in (name + 1)..tokens.len() {
+        if tokens[i].depth != 0 { continue }
+        let word = spelling(source, tokens[i])
+        if word == "(" { parameters = true }
+        if word == ":" {
+            if !is_class && !parameters { return .None }
+            return .Some(Header { name, colon: i, is_class })
+        }
+    }
+    if !stmt.broken && (is_class || parameters) {
+        let last = tokens[tokens.len() - 1]
+        if spelling(source, last) != "\\" {
+            report(mut problems, last.span, "missing-colon", "Expected ':' after the declaration")
+        }
+    }
+    .None
+}
+
+// Show only the first nonblank line of a plain docstring. Keep the original
+// spelling, without evaluating escape sequences, markup or expressions.
+priv fn summary(source: str, tokens: [Token]) -> Option<Span> {
+    if tokens.is_empty() || !(tokens[0].kind is .String) { return .None }
+    if tokens.len() > 1 && spelling(source, tokens[1]) != ";" { return .None }
+    let span = tokens[0].span
+    let i = span.start
+    if !quote(source.byte(i)) {
+        let prefix = std.text.ascii_lower(source.byte(i))
+        if prefix != 'r' && prefix != 'u' { return .None }
+        i += 1
+        if i >= span.end || !quote(source.byte(i)) { return .None }
+    }
+    let width: u64 = if triple(source, i, source.byte(i)) { 3 } else { 1 }
+    if span.end <= i + width * 2 { return .None }
+    i += width
+    let end = span.end - width
+    while i < end && std.text.is_ascii_space(source.byte(i)) { i += 1 }
+    if i == end { return .None }
+    let line_end = std.bytes.find_byte2(source, i, end, '\n', '\r')
+    while line_end > i && std.text.is_ascii_space(source.byte(line_end - 1)) { line_end -= 1 }
+    .Some(Span { start: i, end: line_end })
+}
+
+priv fn missing_body(builder: Builder, mut problems: Vec<Problem>) {
+    let end = builder.definitions[builder.current - 1].signature.end
+    report(mut problems, Span { start: end - 1, end }, "missing-body", "Expected an indented body after this declaration")
+}
+
+priv fn close_scopes(mut builder: Builder, indent: u64) {
+    while builder.current != 0 && indent <= builder.scopes[builder.current].indent {
+        builder.definitions[builder.current - 1].end = builder.last_end
+        builder.current = builder.scopes[builder.current].parent
+    }
+}
+
+priv fn enter_statement(mut builder: Builder, source: str, stmt: Statement, mut problems: Vec<Problem>) {
+    if builder.waiting {
+        if stmt.indent <= builder.scopes[builder.current].indent { missing_body(builder, mut problems) }
+        else if !stmt.broken { builder.definitions[builder.current - 1].summary = summary(source, stmt.tokens) }
+        builder.waiting = false
+    }
+    close_scopes(mut builder, stmt.indent)
+    builder.last_end = stmt.tokens[stmt.tokens.len() - 1].span.end
+}
+
+priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mut scan: Scanner) {
+    enter_statement(mut builder, source, stmt, mut scan.problems)
+    let parent = builder.current
+    let tokens = stmt.tokens.view_of()
+    let .Some(head) = header(source, stmt, mut scan.problems) else {
+        analyze_body(mut builder, source, parent, tokens)
+        return
+    }
+    let depth = builder.scopes[parent].depth + 1
+    if depth > 64 {
+        scan.limited = true
+        return
+    }
+    let name = tokens[head.name]
+    let id = builder.definitions.len()
+    let signature = Span { start: tokens[0].span.start, end: tokens[head.colon].span.end }
+    builder.definitions.push(Definition { name: name.span, signature, end: builder.last_end, is_class: head.is_class })
+    bind(mut builder, parent, spelling(source, name), .Symbol(id))
+    builder.candidates.push(Candidate { span: name.span, scope: parent, origin: .Declaration(id) })
+    builder.scopes.push(Scope { parent, indent: stmt.indent, depth, is_class: head.is_class })
+    let child = id + 1
+    analyze_header(mut builder, source, parent, child, tokens, head)
+    let body = tokens[(head.colon + 1)..]
+    if body.is_empty() {
+        builder.current = child
+        builder.waiting = true
+    } else {
+        if !stmt.broken { builder.definitions[id].summary = summary(source, body) }
+        analyze_body(mut builder, source, child, body)
+    }
+}

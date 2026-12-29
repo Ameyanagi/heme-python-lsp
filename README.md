@@ -1,0 +1,140 @@
+# Heme Python
+
+A single-file language server for Python source, written in [Blood](https://github.com/anomalyco/blood)
+with [Heme](https://github.com/Ameyanagi/heme-lsp). It runs over stdio and
+does its own lexical analysis. It never starts Python, imports a module, reads
+a workspace file or evaluates code. The editor supplies the open document.
+
+## Try it in VS Code
+
+To build the local Linux x64 extension, use an x86-64 Linux host with glibc,
+Git, Blood **0.0.26**, Clang 16 or later, Node.js 22 or later and npm. The
+build downloads the locked dependencies. Run these commands at the repo root.
+
+```sh
+scripts/package.sh
+code --install-extension "$PWD/dist/heme-python-linux-x64.vsix"
+code examples/greeter.py
+```
+
+The VSIX includes the native server, so the machine running it only needs
+a compatible Linux x64 VS Code extension host (VS Code 1.91 or later).
+Reload the window after replacing an installed copy. The extension activates
+on local and untitled Python documents. It always launches
+`bin/linux-x64/heme-python-lsp` from its own installation directory.
+To see only this provider's results, disable other Python language servers
+in the test profile. To remove it, run `code --uninstall-extension heme-local.heme-python`.
+
+In [the sample](examples/greeter.py), place the cursor on `greet` after the
+rocket. **F12** jumps to the name on the `def` line, and **Shift+F12** finds
+the call inside `welcome` too. Hover shows the signature and the first
+nonblank docstring line. Expand `Greeter` in Outline to find `welcome`.
+Try replacing the call name with `gre` and pressing **Ctrl+Space**.
+
+```python
+class Greeter:
+    def welcome(self, name: str) -> str:
+        return greet(name)
+
+def greet(name: str) -> str:
+    """Return a friendly message."""
+    return f"Hello, {name}!"
+
+message = "🚀"; greet("Ada")
+# greet("Ada") here is a comment
+```
+
+Append `]` after the call to see an error on that character. Delete it to
+clear the diagnostic. The file does not need to be saved.
+
+## Use another editor
+
+```sh
+scripts/build.sh
+```
+
+Configure your editor's Python LSP client to start the resulting
+`$PWD/heme-python-lsp` with no arguments over stdio. The standalone build
+only needs Blood, Clang and Git. The executable reserves stdout for LSP.
+
+## Coverage
+
+- **Navigation** indexes `def`, `async def` and `class`, including multiline
+  headers, nested declarations and methods. Definitions select only the name.
+  Hover includes a bounded signature and, when available, a short plain
+  docstring summary. References honor the client's include-declaration flag.
+- **Scope** distinguishes same-named methods in different classes and nested
+  functions. Bare uses resolve against enclosing functions and the module.
+  Methods can be found through a known class name or a conventional first
+  `self` or `cls` parameter. Simple assignments, parameters and imports can
+  hide outer names. Repeated bindings in the same scope make uses ambiguous.
+  Individual declarations remain visible in Outline, with no duplicate warning.
+- **Completion** suggests visible declarations for a case-sensitive prefix
+  and class members after a recognized dot. The edit replaces the entire
+  identifier, even with the cursor in its middle. Lists stop at 100 matches
+  and signal when more typing would narrow the results.
+- **Structural errors** flag unclosed, mismatched or unexpected brackets,
+  unterminated strings, and missing colons or bodies on recognized function
+  and class headers. Comments and quoted text are opaque, including entire
+  formatted strings. Diagnostics are capped at 64 per document.
+- **Synchronization** uses Heme's negotiated UTF-8, UTF-16 or UTF-32 ranges.
+  Heme applies each change in order. The server rebuilds the edited file's
+  index once per committed snapshot and drops it on close or invalidation.
+
+### Limits
+
+This is a lexical index. It does not check Python syntax in general, infer
+types, follow imports, resolve arbitrary instance attributes or inheritance,
+or search across files. Forward references are lexical and can precede
+runtime assignment. It skips references in statements containing a lambda
+or comprehension and inside formatted-string fields. Destructuring, dynamic
+rebinding, type parameters, patterns and unusual scope rules can yield missed
+or inaccurate matches. Unicode identifier recognition uses Blood's character
+properties and exact spelling, without Python's full XID and normalization rules.
+
+A missing delimiter can absorb subsequent lines until it is fixed. To bound
+synchronous work, files exceeding 250,000 tokens, 64 declaration levels or
+the nested literal/field limit (32 scanner frames) receive an informational
+diagnostic and no partial index.
+
+## Develop and verify
+
+```sh
+scripts/fetch.sh
+blood check --frozen
+blood test --frozen
+blood lint --frozen
+scripts/verify.sh
+env -u DISPLAY scripts/test-editors.sh
+```
+
+The fetch step creates Blood's initial package receipt and checks that the
+committed lockfile did not change. `verify.sh` runs the native, VM, release
+and randomized tests and builds the server. The editor test builds the VSIX,
+unpacks it into a temporary profile and exercises real VS Code commands on a
+copy of the sample. It checks navigation, Outline, completion, diagnostics and
+unsaved incremental edits. It needs `unzip`, `timeout` and, on headless Linux,
+`xvfb-run` and `xauth`. Set `VSCODE_BIN` to the VS Code executable if `code`
+is not on PATH. To retest an existing archive, pass the VSIX path as the
+first argument to `scripts/test-editors.sh`.
+
+The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
+verifies a specific VS Code archive by SHA-256. It also runs ShellCheck and
+the native tests under AddressSanitizer. The scripts do not publish anything.
+
+## Heme integration and next steps
+
+[Handlers](src/main.blood) register the lifecycle and navigation callbacks.
+The [scanner](src/lexer.blood) and [index](src/index.blood) work with UTF-8
+byte spans. [Outline and completion](src/navigation.blood) use Heme's typed
+results and document position conversions. The small [VS Code client](editors/vscode/extension.cjs)
+starts the process and delegates protocol handling to `vscode-languageclient`.
+
+These additions to Heme would help this service.
+
+- Changed spans and old/new snapshot access in the analysis callback, to
+  re-scan only the affected logical statements and their dependents.
+- Diagnostic related locations, to link a mismatched closer to its opener.
+- Typed signature-help and code-action handlers, for parameter hints and
+  narrowly scoped repairs such as inserting a missing colon.
+- Cancellation and background analysis with version checks for larger files.

@@ -1,0 +1,115 @@
+namespace pythonls
+
+priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Token], i: u64) {
+    let token = tokens[i]
+    let origin = Origin.Bare
+    if i > 0 && spelling(source, tokens[i - 1]) == "." {
+        // Do not infer types or follow a chain such as lib.C.method.
+        if i < 2 || !(tokens[i - 2].kind is .Name) || (i >= 3 && spelling(source, tokens[i - 3]) == ".") { return }
+        origin = .Member(tokens[i - 2].span)
+    }
+    builder.candidates.push(Candidate { span: token.span, scope, origin })
+    if origin is .Bare && i + 1 < tokens.len() && spelling(source, tokens[i + 1]) == "." &&
+        (i + 2 == tokens.len() || !(tokens[i + 2].kind is .Name)) {
+        let at = tokens[i + 1].span.end
+        builder.candidates.push(Candidate { span: Span { start: at, end: at }, scope, origin: .Member(token.span) })
+    }
+}
+
+// Defaults, base classes and annotations refer to the enclosing scope.
+// Parameter names themselves hide outer symbols throughout the function.
+priv fn analyze_header(mut builder: Builder, source: str, parent: u64, child: u64, tokens: [Token], head: Header) {
+    let parameters = false
+    let first = true
+    let expect_name = false
+    for i in (head.name + 1)..head.colon {
+        let token = tokens[i]
+        let word = spelling(source, token)
+        if token.depth == 0 && word == "(" && !head.is_class {
+            parameters = true
+            expect_name = true
+        }
+        if token.depth == 0 && word == ")" { parameters = false }
+        if parameters && token.depth == 1 && word == "," { expect_name = true }
+        if !(token.kind is .Name) { continue }
+        if parameters && token.depth == 1 && expect_name {
+            let binding = if first && builder.scopes[parent].is_class && (word == "self" || word == "cls") {
+                Binding.Receiver(parent)
+            } else { Binding.Other }
+            bind(mut builder, child, word, binding)
+            first = false
+            expect_name = false
+        } else if spelling(source, tokens[i - 1]) == ":" || spelling(source, tokens[i + 1]) != "=" {
+            record_name(mut builder, source, parent, tokens, i)
+        }
+    }
+}
+
+priv fn import_bindings(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
+    let imported: Option<Span> = .None
+    let target = false
+    for token in tokens {
+        let word = spelling(source, token)
+        if word == "," || word == "import" {
+            if imported is .Some(name) { bind(mut builder, scope, source[name.start..name.end], .Other) }
+            imported = .None
+            target = true
+        } else if word == "as" { target = true }
+        else if target && token.kind is .Name {
+            target = false
+            // Hold the first name until an optional alias replaces it.
+            imported = .Some(token.span)
+        }
+    }
+    if imported is .Some(name) { bind(mut builder, scope, source[name.start..name.end], .Other) }
+}
+
+priv fn simple_statement(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
+    if tokens.is_empty() { return }
+    let first = spelling(source, tokens[0])
+    if first == "class" || first == "def" ||
+        (first == "async" && tokens.len() > 1 && spelling(source, tokens[1]) == "def") { return }
+    if first == "import" || first == "from" {
+        import_bindings(mut builder, source, scope, tokens)
+        return
+    }
+    // Locals introduced by a comprehension or lambda do not shadow names in
+    // subsequent statements. Avoid guessing inside these expression scopes.
+    for token in tokens {
+        if !(token.kind is .Name) { continue }
+        let word = spelling(source, token)
+        if word == "lambda" || (word == "for" && token.depth > 0) {
+            if tokens.len() > 1 && tokens[0].kind is .Name && spelling(source, tokens[1]) == "=" {
+                bind(mut builder, scope, first, .Other)
+            }
+            return
+        }
+    }
+    let annotated = tokens.len() > 1 && spelling(source, tokens[1]) == ":"
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if !(token.kind is .Name) { continue }
+        let word = spelling(source, token)
+        let prev: view str = if i == 0 { source[..0] } else { spelling(source, tokens[i - 1]) }
+        let next: view str = if i + 1 == tokens.len() { source[..0] } else { spelling(source, tokens[i + 1]) }
+        if next == "=" && token.depth > 0 { continue } // keyword argument
+        let assigned = (next == "=" && !annotated) || next == ":=" || (i == 0 && annotated)
+        let target = (prev == "for" && token.depth == 0) || prev == "as"
+        if assigned || target || first == "global" || first == "nonlocal" || first == "del" {
+            if prev != "." { bind(mut builder, scope, word, .Other) }
+            continue
+        }
+        record_name(mut builder, source, scope, tokens, i)
+    }
+}
+
+priv fn analyze_body(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
+    let start: u64 = 0
+    for i in 0..tokens.len() {
+        if tokens[i].depth == 0 && spelling(source, tokens[i]) == ";" {
+            simple_statement(mut builder, source, scope, tokens[start..i])
+            start = i + 1
+        }
+    }
+    simple_statement(mut builder, source, scope, tokens[start..])
+}

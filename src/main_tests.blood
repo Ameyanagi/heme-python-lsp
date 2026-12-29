@@ -1,0 +1,141 @@
+namespace pythonls
+
+// Exercise the actual registered service through Heme. The editor remains
+// responsible for transport framing and the server never parses JSON itself.
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+priv const OPEN: str = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.py","languageId":"python","version":1,"text":SOURCE}}}"#
+priv const CHANGE: str = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///demo.py","version":2},"contentChanges":CHANGES}}"#
+priv const CLOSE: str = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///demo.py"}}}"#
+priv const SYMBOLS: str = r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///demo.py"}}}"#
+
+priv fn open_source(source: str) -> str { OPEN.replace("SOURCE", std.json.encode(source)) }
+
+priv fn point(line: u64, character: u64) -> heme.Position { heme.Position { line, character } }
+
+priv fn on_line(line: u64, start: u64, end: u64) -> heme.Range {
+    heme.Range { start: point(line, start), end: point(line, end) }
+}
+
+priv fn query(method: str, line: u64, character: u64) -> str {
+    let raw = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/METHOD","params":{"textDocument":{"uri":"file:///demo.py"},"position":POINT}}"#
+    let context = if method == "references" { r#","context":{"includeDeclaration":true}"# } else { "" }
+    let location = std.json.encode(point(line, character))
+    location.push(context)
+    raw.replace("METHOD", method).replace("POINT", location)
+}
+
+test "Heme negotiates each position encoding for ranges, signatures and references" {
+    let source = "def 計算(value):\r\n    \"\"\"Double the input.\"\"\"\r\n    return value * 2\r\nlabel = \"🚀\"; 計算(2) # 計算\r\n"
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let server = python_server()
+        let init = server.handle(INIT.replace("utf-16", encoding))?
+        let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+        assert caps.field("textDocumentSync")?.field("change")?.as_i64()? == 2
+        assert caps.field("positionEncoding")?.as_str()? == encoding
+        assert caps.field("documentSymbolProvider")?.as_bool()?
+        assert caps.field("completionProvider")?.field("triggerCharacters")?.decode<Vec<str>>()? == ["."]
+        let _ = server.handle(READY)?
+        let published = server.handle(open_source(source))?
+        assert std.json.Cursor.new(published[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?.is_empty()
+        let column: u64 = if encoding == "utf-8" { 16 } else if encoding == "utf-16" { 14 } else { 13 }
+        let width: u64 = if encoding == "utf-8" { 6 } else { 2 }
+        let response = server.handle(query("hover", 3, column))?
+        let hover = std.json.Cursor.new(response[0]).field("result")?
+        assert hover.field("contents")?.field("value")?.as_str()? == "def 計算(value):\n\nDouble the input."
+        assert hover.field("range")?.decode<heme.Range>()? == on_line(3, column, column + width)
+        let found = server.handle(query("definition", 3, column))?
+        let locations = std.json.Cursor.new(found[0]).field("result")?.decode<Vec<heme.Location>>()?
+        assert locations.len() == 1 && locations[0].uri == "file:///demo.py"
+        assert locations[0].range == on_line(0, 4, 4 + width)
+        let request = query("references", 0, 4)
+        let refs = server.handle(request)?
+        let all = std.json.Cursor.new(refs[0]).field("result")?.decode<Vec<heme.Location>>()?
+        assert all.len() == 2
+        assert all[0].range == locations[0].range
+        assert all[1].range == on_line(3, column, column + width)
+        let uses = server.handle(request.replace("true", "false"))?
+        let only = std.json.Cursor.new(uses[0]).field("result")?.decode<Vec<heme.Location>>()?
+        assert only.len() == 1 && only[0].range == all[1].range
+        let outside = server.handle(query("hover", 3, column + width))?
+        std.json.Cursor.new(outside[0]).field("result")?.as_null()?
+    }
+}
+
+test "a batch uses sequential UTF-16 ranges and publishes only the final diagnostics" {
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let source = "def ping(): return 1\n'🚀'; ping()\n'🚀' + ]"
+    let opened = server.handle(open_source(source))?
+    let first = std.json.Cursor.new(opened[0]).field("params")?
+    let diagnostics = first.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+    assert diagnostics.len() == 1
+    assert diagnostics[0].source == .Some("heme-python")
+    assert diagnostics[0].code == .Some("unexpected-bracket")
+    assert diagnostics[0].severity == 1
+    assert diagnostics[0].range == on_line(2, 7, 8)
+    let changes = r#"[
+        {"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}},"text":"pong"},
+        {"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":3}},"text":"Σ"},
+        {"range":{"start":{"line":1,"character":5},"end":{"line":1,"character":9}},"text":"pong"},
+        {"range":{"start":{"line":2,"character":7},"end":{"line":2,"character":8}},"text":"1"}
+    ]"#
+    let edited = server.handle(CHANGE.replace("CHANGES", changes))?
+    assert edited.len() == 1
+    let final = std.json.Cursor.new(edited[0]).field("params")?
+    assert final.field("version")?.as_i64()? == 2
+    assert final.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?.is_empty()
+    let answer = server.handle(query("hover", 1, 7))?
+    let hover = std.json.Cursor.new(answer[0]).field("result")?
+    assert hover.field("contents")?.field("value")?.as_str()? == "def pong():"
+    assert hover.field("range")?.decode<heme.Range>()? == on_line(1, 5, 9)
+    assert server.handle(CHANGE.replace("CHANGES", r#"[{"text":"stale"}]"#))?.is_empty()
+    assert server.workspace().context("file:///demo.py").get()?.document.text() == "def pong(): return 1\n'Σ'; pong()\n'🚀' + 1"
+}
+
+test "invalid edits, full recovery and close keep same-named files independent" {
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source("def name(): ...\n'🚀'"))?
+    let _ = server.handle(open_source("class name: ...").replace("demo.py", "second.py"))?
+    let invalid = r#"[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":3}},"text":""}]"#
+    let cleared = server.handle(CHANGE.replace("CHANGES", invalid))?
+    assert std.json.Cursor.new(cleared[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?.is_empty()
+    let stale = server.handle(query("hover", 0, 5))?
+    assert std.json.Cursor.new(stale[0]).field("error")?.field("code")?.as_i64()? == heme.CONTENT_MODIFIED.to_i64()
+    let other = server.handle(query("hover", 0, 6).replace("demo.py", "second.py"))?
+    assert std.json.Cursor.new(other[0]).field("result")?.field("contents")?.field("value")?.as_str()? == "class name:"
+    let full = CHANGE.replace(r#""version":2"#, r#""version":3"#).replace("CHANGES", r#"[{"text":"def fixed(): ..."}]"#)
+    let _ = server.handle(full)?
+    let recovered = server.handle(query("hover", 0, 5))?
+    assert std.json.Cursor.new(recovered[0]).field("result")?.field("contents")?.field("value")?.as_str()? == "def fixed():"
+    let _ = server.handle(CLOSE)?
+    assert server.workspace().context("file:///demo.py").is_none()
+    let _ = server.handle(open_source("only_an_expression()"))?
+    let reopened = server.handle(query("hover", 0, 5))?
+    std.json.Cursor.new(reopened[0]).field("result")?.as_null()?
+}
+
+test "references retain exact ranges on long Unicode lines and after mixed line endings" {
+    let source = "def 表(): pass\r\n"
+    for _ in 0..256 { source.push("'🚀'; 表(); ") }
+    source.push("\r表()\n'猫'; 表()")
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let server = python_server()
+        let _ = server.handle(INIT.replace("utf-16", encoding))?
+        let _ = server.handle(READY)?
+        let _ = server.handle(open_source(source))?
+        let answer = server.handle(query("references", 0, 4))?
+        let all = std.json.Cursor.new(answer[0]).field("result")?.decode<Vec<heme.Location>>()?
+        assert all.len() == 259
+        let doc = server.workspace().context("file:///demo.py").get()?.document
+        let offset: u64 = 0
+        for location in all {
+            let at = source.find_from("表", offset)?
+            assert location.range == doc.range(at, at + 3).get()?
+            offset = at + 3
+        }
+    }
+}

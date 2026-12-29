@@ -1,0 +1,114 @@
+namespace pythonls
+
+// A connection owns its open-document indexes. Heme applies every change in
+// order before analyze runs, including multi-edit notifications and full sync.
+priv struct Python {
+    indexes: Map<str, Index> = Map.new<str, Index>()
+}
+
+priv fn analyze(mut state: Python, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    let result = analyze_source(doc.text())
+    let diagnostics: Vec<heme.Diagnostic> = []
+    for problem in move result.problems {
+        let .Some(range) = doc.range(problem.span.start, problem.span.end) else { continue }
+        let severity: u64 = if problem.code == "analysis-limit" { 3 } else { 1 }
+        diagnostics.push(heme.Diagnostic {
+            range, severity, source: .Some("heme-python")
+            code: .Some(move problem.code), message: move problem.message
+        })
+    }
+    state.indexes.insert(doc.uri().to_owned(), move result.index)
+    client.publish_diagnostics(doc, move diagnostics)
+}
+
+priv fn removed(mut state: Python, _workspace: heme.Workspace, uri: str, _reason: heme.Removal, mut _client: heme.Client) {
+    let _ = state.indexes.remove(uri)
+}
+
+priv fn describe(source: str, span: Span, limit: u64) -> str {
+    if span.end - span.start <= limit { return source[span.start..span.end].clone() }
+    let end = source.floor_char_boundary(span.start + limit)
+    let text = source[span.start..end].clone()
+    text.push("…")
+    text
+}
+
+priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+    let doc = ctx.document
+    let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
+    let .Some(at) = doc.offset_at(pos) else { return .Empty }
+    let .Some(hit) = hit_at(index, at) else { return .Empty }
+    let symbol = index.definitions[hit.id]
+    let text = describe(doc.text(), symbol.signature, 1024)
+    if symbol.summary is .Some(summary_line) {
+        text.push("\n\n")
+        text.push(describe(doc.text(), summary_line, 256))
+    }
+    .Value(heme.Hover { text, range: doc.range(hit.span.start, hit.span.end) })
+}
+
+priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+    let doc = ctx.document
+    let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
+    let .Some(at) = doc.offset_at(pos) else { return .Empty }
+    let .Some(hit) = hit_at(index, at) else { return .Empty }
+    let span = index.definitions[hit.id].name
+    let .Some(range) = doc.range(span.start, span.end) else { return .Empty }
+    .Value([heme.Location { uri: doc.uri().to_owned(), range }])
+}
+
+priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+    let doc = ctx.document
+    let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
+    let .Some(at) = doc.offset_at(pos) else { return .Empty }
+    let .Some(hit) = hit_at(index, at) else { return .Empty }
+    let declaration = index.definitions[hit.id].name
+    let results: Vec<heme.Location> = []
+    let source = doc.text()
+    let previous = heme.Position { line: 0, character: 0 }
+    let offset: u64 = 0
+    for other in index.hits {
+        if other.id != hit.id || (!include && other.span == declaration) { continue }
+        // Hits are ordered and identifiers never span lines. Count only the
+        // gap on the same line, avoiding repeated scans of long UTF-8 prefixes.
+        let span = other.span
+        let start = previous
+        if std.bytes.find_byte2(source, offset, span.start, '\r', '\n') == span.start {
+            start.character += doc.encoding().units(source[offset..span.start])
+        } else {
+            let .Some(point) = doc.position_at(span.start) else { continue }
+            start = point
+        }
+        let width = doc.encoding().units(source[span.start..span.end])
+        let end = heme.Position { line: start.line, character: start.character + width }
+        results.push(heme.Location { uri: doc.uri().to_owned(), range: heme.Range { start, end } })
+        previous = end
+        offset = span.end
+    }
+    .Value(move results)
+}
+
+priv fn python_server() -> heme.Server<Python> {
+    let handlers = heme.Handlers<Python> {
+        analyze: .Some(analyze)
+        removed: .Some(removed)
+        hover: .Some(hover)
+        definition: .Some(definition)
+        references: .Some(references)
+        document_symbols: .Some(document_symbols)
+        completion: .Some(completion)
+        completion_triggers: ["."]
+    }
+    heme.Server.with_handlers(move Python {}, move handlers)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let server = python_server()
+    try { server.serve_stdio()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("heme-python-lsp could not read or write an LSP message")
+            1
+        },
+    }
+}
