@@ -73,7 +73,7 @@ test "a batch uses sequential UTF-16 ranges and publishes only the final diagnos
     assert diagnostics.len() == 1
     assert diagnostics[0].source == .Some("heme-python")
     assert diagnostics[0].code == .Some("unexpected-bracket")
-    assert diagnostics[0].severity == 1
+    assert diagnostics[0].severity == .Error
     assert diagnostics[0].range == on_line(2, 7, 8)
     let changes = r#"[
         {"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":8}},"text":"pong"},

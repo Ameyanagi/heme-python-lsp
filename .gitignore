@@ -5,3 +5,5 @@ node_modules/
 /dist/
 /heme-python-lsp
 /editors/vscode/bin/
+
+/editors/vscode/LICENSE.txt

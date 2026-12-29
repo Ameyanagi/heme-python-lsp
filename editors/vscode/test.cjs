@@ -10,13 +10,17 @@ async function waitFor(check, message) {
 }
 
 exports.run = async function () {
+  assert.equal(vscode.workspace.isTrusted, false, 'Exercise an untrusted folder')
+  const extension = vscode.extensions.getExtension('heme-local.heme-python')
+  assert.ok(extension, 'The installed extension must be enabled in Restricted Mode')
+  assert.equal(extension.extensionPath, process.env.HEME_PYTHON_EXTENSION)
+  const plain = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'def f(): pass' })
+  await vscode.window.showTextDocument(plain)
+  assert.equal(extension.isActive, false)
   const doc = await vscode.workspace.openTextDocument(process.env.HEME_PYTHON_FIXTURE)
   assert.equal(doc.languageId, 'python')
   const editor = await vscode.window.showTextDocument(doc)
-  const extension = vscode.extensions.getExtension('heme-local.heme-python')
-  assert.equal(extension.extensionPath, process.env.HEME_PYTHON_EXTENSION)
   await waitFor(() => extension.isActive, 'Python language mode should activate the client')
-  await extension.activate()
 
   const command = (name, ...args) => vscode.commands.executeCommand('vscode.execute' + name + 'Provider', doc.uri, ...args)
   const diagnostics = () => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-python')
@@ -27,6 +31,7 @@ exports.run = async function () {
   }
   const call = word(13, 'greet')
   const declaration = word(8, 'greet')
+  await waitFor(async () => (await command('Definition', call.start)).length > 0, 'Server should be ready after activation')
   const locations = await command('Definition', call.start)
   assert.equal(locations.length, 1)
   assert.equal(locations[0].uri.toString(), doc.uri.toString())

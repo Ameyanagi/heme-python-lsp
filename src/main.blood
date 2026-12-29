@@ -12,7 +12,7 @@ priv fn analyze(mut state: Python, ctx: heme.Context, mut client: heme.Client) {
     let diagnostics: Vec<heme.Diagnostic> = []
     for problem in move result.problems {
         let .Some(range) = doc.range(problem.span.start, problem.span.end) else { continue }
-        let severity: u64 = if problem.code == "analysis-limit" { 3 } else { 1 }
+        let severity: heme.Severity = if problem.code == "analysis-limit" { .Information } else { .Error }
         diagnostics.push(heme.Diagnostic {
             range, severity, source: .Some("heme-python")
             code: .Some(move problem.code), message: move problem.message
@@ -55,7 +55,7 @@ priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position) -> 
     let .Some(hit) = hit_at(index, at) else { return .Empty }
     let span = index.definitions[hit.id].name
     let .Some(range) = doc.range(span.start, span.end) else { return .Empty }
-    .Value([heme.Location { uri: doc.uri().to_owned(), range }])
+    .Value([doc.location(range)])
 }
 
 priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
@@ -65,26 +65,12 @@ priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, inc
     let .Some(hit) = hit_at(index, at) else { return .Empty }
     let declaration = index.definitions[hit.id].name
     let results: Vec<heme.Location> = []
-    let source = doc.text()
-    let previous = heme.Position { line: 0, character: 0 }
-    let offset: u64 = 0
+    let cursor = doc.positions()
     for other in index.hits {
         if other.id != hit.id || (!include && other.span == declaration) { continue }
-        // Hits are ordered and identifiers never span lines. Count only the
-        // gap on the same line, avoiding repeated scans of long UTF-8 prefixes.
         let span = other.span
-        let start = previous
-        if std.bytes.find_byte2(source, offset, span.start, '\r', '\n') == span.start {
-            start.character += doc.encoding().units(source[offset..span.start])
-        } else {
-            let .Some(point) = doc.position_at(span.start) else { continue }
-            start = point
-        }
-        let width = doc.encoding().units(source[span.start..span.end])
-        let end = heme.Position { line: start.line, character: start.character + width }
-        results.push(heme.Location { uri: doc.uri().to_owned(), range: heme.Range { start, end } })
-        previous = end
-        offset = span.end
+        let .Some(range) = cursor.range(span.start, span.end) else { continue }
+        results.push(doc.location(range))
     }
     .Value(move results)
 }
@@ -100,7 +86,7 @@ priv fn python_server() -> heme.Server<Python> {
         completion: .Some(completion)
         completion_triggers: ["."]
     }
-    heme.Server.with_handlers(move Python {}, move handlers)
+    heme.Server.new(move Python {}, move handlers)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {

@@ -111,11 +111,12 @@ env -u DISPLAY scripts/test-editors.sh
 The fetch step creates Blood's initial package receipt and checks that the
 committed lockfile did not change. `verify.sh` runs the native, VM, release
 and randomized tests and builds the server. The editor test builds the VSIX,
-unpacks it into a temporary profile and exercises real VS Code commands on a
-copy of the sample. It checks navigation, Outline, completion, diagnostics and
-unsaved incremental edits. It needs `unzip`, `timeout` and, on headless Linux,
-`xvfb-run` and `xauth`. Set `VSCODE_BIN` to the VS Code executable if `code`
-is not on PATH. To retest an existing archive, pass the VSIX path as the
+installs it into a temporary profile and exercises real VS Code commands on a
+copy of the sample in Restricted Mode. It checks automatic activation,
+navigation, Outline, completion, diagnostics and unsaved incremental edits.
+It needs `timeout` and, on headless Linux, `xvfb-run` and `xauth`. Set
+`VSCODE_BIN` to the VS Code executable if `code` is outside PATH.
+`VSCODE_CLI` can select the installer separately. To retest an existing archive, pass the VSIX path as the
 first argument to `scripts/test-editors.sh`.
 
 The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
@@ -138,3 +139,7 @@ These additions to Heme would help this service.
 - Typed signature-help and code-action handlers, for parameter hints and
   narrowly scoped repairs such as inserting a missing colon.
 - Cancellation and background analysis with version checks for larger files.
+
+## License
+
+You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. Third-party components retain their own licenses. See [third-party notices](THIRD-PARTY-NOTICES.md).

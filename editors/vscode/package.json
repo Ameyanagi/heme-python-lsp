@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "heme-local",
   "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",
     "url": "https://github.com/Ameyanagi/heme-python-lsp.git"
@@ -14,6 +15,10 @@
   },
   "categories": ["Programming Languages"],
   "activationEvents": ["onLanguage:python"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": { "supported": false }
+  },
   "main": "./extension.cjs",
   "dependencies": {
     "vscode-languageclient": "12.0.0"
