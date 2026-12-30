@@ -82,14 +82,17 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
   declaration remains visible but the server declines to guess a target.
 - **Completion** suggests visible declarations for a case-sensitive prefix
   and class members after a recognized dot. The edit replaces the entire
-  identifier, even with the cursor in its middle. Lists stop at 100 matches
-  and signal when more typing would narrow the results.
+  identifier, even with the cursor in its middle. A dot followed by whitespace
+  offers an insertion that leaves the following code intact. Lists stop at
+  100 matches and signal when more typing would narrow the results.
 - **Structural errors** flag unclosed, mismatched or unexpected brackets,
-  unterminated strings, and missing colons or bodies on recognized function
-  and class headers. Comments and quoted text are opaque, including entire
-  formatted strings. A broken short formatted string can recover at a new
-  declaration while valid multiline replacement fields stay inside the string.
-  Diagnostics are capped at 64 per document.
+  unterminated strings, missing parameter lists such as `def greet:` and
+  missing colons or bodies on recognized declarations. Deleting the colon
+  after a complete header keeps its parameters and indented body in scope.
+  Comments and quoted text are opaque, including entire formatted strings.
+  An unclosed bracket or broken short formatted string can recover at a
+  statement such as `def`, `class` or `return` on a later line. Diagnostics
+  are capped at 64 per document.
 - **Synchronization** uses Heme's negotiated UTF-8, UTF-16 or UTF-32 ranges.
   Heme applies each change in order. The server rebuilds the edited file's
   index once per committed snapshot and drops it on close or invalidation.
@@ -106,8 +109,9 @@ can yield missed or inaccurate matches. Unicode identifier recognition uses
 Blood's character properties and exact spelling, without Python's full XID
 and normalization rules.
 
-An unclosed bracket or triple-quoted string can absorb subsequent lines until
-it is fixed. To bound synchronous work, the scanner limits each document to
+Recovery skips ambiguous continuation lines. An unclosed bracket can still
+absorb expressions, and an unfinished triple-quoted string can hide the
+rest of a file. To bound synchronous work, the scanner limits each document to
 250,000 tokens, 64 declaration or expression levels and 32 nested literal/field
 frames. Exceeding a limit produces an informational diagnostic and no partial
 index.
@@ -134,11 +138,12 @@ It needs `timeout` and, on headless Linux, `xvfb-run` and `xauth`. Set
 `VSCODE_CLI` can select the installer separately. To retest an existing
 archive, pass the VSIX path as the first argument to `scripts/test-editors.sh`.
 
-Use `blood bench --frozen --samples 15` to measure full-snapshot indexing and
-cached prefix completion. The [Blood benchmarks](bench/index.blood) prepare
-the input outside the timed loop. They cover a module with 500 functions,
-a file with 400 list comprehensions and 400 lambda calls, and a query against
-the indexed module. Results depend on the host and exclude transport time.
+Use `blood bench --frozen --samples 15` to measure tokenization, snapshot
+indexing and cached prefix completion. The [Blood benchmarks](bench/index.blood)
+prepare the input outside the timed loop. They cover a module with 500
+functions, 400 list comprehensions and 400 lambda calls, and a file with 400
+multiline calls timed both with and without name resolution. Results depend
+on the host and exclude transport time.
 
 The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
 verifies a specific VS Code archive by SHA-256. It also runs ShellCheck and

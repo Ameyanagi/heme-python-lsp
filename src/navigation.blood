@@ -19,7 +19,8 @@ priv fn outline(doc: heme.Document, index: Index, parent: u64, mut cursor: u64) 
             else if property_role(symbol.role) { .Property }
             else if method(index, id) { .Method }
             else { .Function }
-        let detail = Span { start: symbol.name.end, end: symbol.signature.end - 1 }
+        let end = if symbol.status is .MissingColon { symbol.signature.end } else { symbol.signature.end - 1 }
+        let detail = Span { start: symbol.name.end, end }
         symbols.push(heme.DocumentSymbol {
             name: doc.text()[symbol.name.start..symbol.name.end].clone()
             kind, range, selection_range: selection, children

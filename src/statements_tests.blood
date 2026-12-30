@@ -1,0 +1,70 @@
+namespace pythonls
+
+test "a complete header missing its colon keeps parameters and local assignments isolated" {
+    let source = r#"def greet(): pass
+def call(greet)  # colon removed while editing
+    return greet()
+def shadow()
+    greet = 1
+    return greet()
+greet()
+"#
+    let result = analyze_source(source)
+    assert result.problems.len() == 2
+    for problem in result.problems {
+        assert problem.code == "missing-colon"
+        assert snippet(source, problem.span) == ")"
+    }
+    assert ids(result.index) == [0u64, 1, 2, 0]
+    let call = result.index.definitions[1]
+    assert snippet(source, call.signature) == "def call(greet)"
+    assert source[call.signature.start..call.end].ends_with("return greet()")
+}
+
+test "recovered class and method headers keep accurate outline details and receiver scope" {
+    let source = r#"class 型: pass
+class Box
+    def ready(self): pass
+    async def go(
+        self, value: 型,
+    ) -> 型   # missing colon
+        'Still a method.'
+        return self.ready()
+Box.ready()
+"#
+    let result = analyze_source(source)
+    assert result.problems.len() == 2
+    assert snippet(source, result.problems[1].span) == "型"
+    assert ids(result.index) == [0u64, 1, 2, 3, 0, 0, 2, 1, 2]
+    let doc = heme.Document.new("untitled:scope", "python", 1, source.clone(), .Utf16)
+    let cursor: u64 = 0
+    let roots = outline(doc, result.index, 0, mut cursor)
+    assert roots.len() == 2 && roots[1].name == "Box" && roots[1].detail.is_none()
+    assert roots[1].children.len() == 2
+    let method = roots[1].children[1]
+    assert method.name == "go" && method.kind == .Method
+    assert method.detail == .Some("(\n        self, value: 型,\n    ) -> 型")
+    assert method.range.start == point(3, 4) && method.range.end == point(7, 27)
+    assert method.selection_range == on_line(3, 14, 16)
+    assert roots[1].range.contains_range(method.range)
+    assert snippet(source, result.index.definitions[3].summary.get()?) == "Still a method."
+}
+
+test "a missing parameter list gets one diagnostic without losing the declaration" {
+    let source = "def run:\n    return run()\nasync def load: return run()\nload()\n"
+    let result = analyze_source(source)
+    assert result.problems.len() == 2
+    for problem in result.problems { assert problem.code == "missing-parameters" }
+    assert ids(result.index) == [0u64, 0, 1, 0, 1]
+}
+
+test "unfinished headers avoid cascading body diagnostics and keep Unicode spans intact" {
+    let source = "class 空\ndef 読む() -> 空\nasync def 次:\ndef partial(\n"
+    let result = analyze_source(source)
+    assert [problem.code.clone() for problem in result.problems] ==
+        ["missing-colon", "missing-colon", "missing-parameters", "unclosed-bracket"]
+    assert ids(result.index) == [0u64, 1, 0, 2]
+    for problem in result.problems {
+        assert source.is_char_boundary(problem.span.start) && source.is_char_boundary(problem.span.end)
+    }
+}

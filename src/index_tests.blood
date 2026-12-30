@@ -172,6 +172,18 @@ test "deeply nested declarations fail closed without a partial index" {
     assert result.index.hits.is_empty()
 }
 
+test "one missing closer does not consume the rest of a large module" {
+    let source = "def before(): pass\nx = call(1\n"
+    for i in 0..250 { source.push("def f$i(): return before()\n") }
+    source.push("f249()\n")
+    let result = analyze_source(source)
+    assert result.problems.len() == 1 && result.problems[0].code == "unclosed-bracket"
+    assert snippet(source, result.problems[0].span) == "("
+    assert result.index.definitions.len() == 251
+    assert result.index.hits.len() == 502
+    assert hit_at(result.index, source.len() - 3).get()?.id == 250
+}
+
 test "annotated assignments do not rebind the annotation type" {
     let source = "class Item: pass\nitem: Item = Item()\nother: Item\nItem()\n"
     let result = analyze_source(source)
@@ -189,7 +201,10 @@ test "a lambda argument and aliased dotted import do not hide unrelated names" {
 test "incomplete declarations do not masquerade as uses of another declaration" {
     let source = "class A: pass\nclass A\ndef old(): ...\ndef old("
     let result = analyze_source(source)
-    assert ids(result.index) == [0u64, 1]
+    // A class with a missing colon now has its own declaration. The final
+    // incomplete parameter list still cannot be recovered as a header.
+    assert ids(result.index) == [0u64, 1, 2]
+    assert snippet(source, result.index.definitions[1].signature) == "class A"
 }
 
 @tag("property")
@@ -233,7 +248,10 @@ test "partial Python snapshots keep spans ordered, in bounds and on scalar bound
         let symbol = index.definitions[hit.id]
         assert snippet(source, hit.span) == snippet(source, symbol.name)
         assert hit_at(index, hit.span.start).get()?.id == hit.id
-        assert symbol.signature.start <= symbol.name.start && symbol.name.end < symbol.signature.end
+        assert symbol.signature.start <= symbol.name.start && symbol.name.end <= symbol.signature.end
+        if !(symbol.status is .MissingColon) {
+            assert symbol.name.end < symbol.signature.end && source.byte(symbol.signature.end - 1) == ':'
+        }
         assert symbol.signature.end <= symbol.end && symbol.end <= source.len()
         assert source.is_char_boundary(symbol.end)
     }

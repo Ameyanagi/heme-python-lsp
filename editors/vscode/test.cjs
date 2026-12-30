@@ -124,5 +124,52 @@ exports.run = async function () {
   assert.equal(doc.getText(opener.range), '[')
   assert.ok(await editor.edit(edit => edit.replace(mismatch.range, ']')))
   await waitFor(() => diagnostics().length === 0, 'Expected a repaired bracket to clear the diagnostic')
+
+  // An omitted colon and closer should not hide later symbols or let
+  // parameters and generator targets resolve to an unrelated function.
+  const partial = [
+    'def user(): pass',
+    'def run(user)',
+    '    return user()',
+    'class C:',
+    '    def go(self, flag):',
+    '        if self. and flag: pass',
+    '        print(self.',
+    '    def ready(self): pass',
+    'next(user for user in users if user.id == 1).name = "n"',
+    'user()'
+  ].join('\n')
+  const all = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
+  assert.ok(await editor.edit(edit => edit.replace(all, partial)))
+  await waitFor(() => diagnostics().length === 2, 'Expected the two structural errors')
+  assert.deepEqual(diagnostics().map(d => d.code).sort(), ['missing-colon', 'unclosed-bracket'])
+  const recoveredOutline = await command('DocumentSymbol')
+  const run = recoveredOutline.find(s => s.name === 'run')
+  assert.equal(run.detail, '(user)')
+  assert.ok(run.range.contains(word(2, 'user')))
+  const methods = recoveredOutline.find(s => s.name === 'C').children
+  assert.deepEqual(methods.map(m => m.name), ['go', 'ready'])
+  assert.equal((await command('Definition', word(2, 'user').end)).length, 0)
+  const uses = await command('Reference', word(0, 'user').end)
+  assert.deepEqual(uses.map(u => u.range.start.line).sort((a, b) => a - b), [0, 9])
+  for (const line of [5, 6]) {
+    const at = word(line, 'self.').end
+    const choices = await command('CompletionItem', at, '.')
+    const members = choices.items.filter(i => i.kind === vscode.CompletionItemKind.Method)
+    assert.deepEqual(members.map(m => m.label).sort(), ['go', 'ready'])
+    for (const member of members) {
+      const edit = member.range.replacing ?? member.range
+      assert.ok(edit.isEmpty && edit.start.isEqual(at))
+    }
+  }
+  assert.ok(await editor.edit(edit => {
+    edit.insert(doc.lineAt(1).range.end, ':')
+    edit.insert(word(5, 'self.').end, 'ready()')
+    edit.insert(word(6, 'self.').end, 'ready())')
+  }))
+  await waitFor(() => diagnostics().length === 0, 'The header and call repairs should clear both errors')
+  const ready = await command('Definition', word(6, 'ready').end)
+  assert.equal(ready.length, 1)
+  assert.ok(ready[0].range.isEqual(word(7, 'ready')))
   console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')
 }

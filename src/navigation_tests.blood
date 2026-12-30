@@ -115,6 +115,45 @@ A.fi
     assert matched.items.len() == 1 && matched.items[0].label == "first"
 }
 
+test "a receiver dot before later tokens offers a zero-width member edit" {
+    let source = r#"class C:
+    def ready(self): pass
+    def go(self, flag):
+        if self. and flag: pass
+        return self. or None
+        x = self. if flag else 1
+        show(
+            self.
+            flag
+        )
+C. if a else b
+C. ready()
+"#
+    let result = analyze_source(source)
+    let doc = heme.Document.new("untitled:members", "python", 1, source.clone(), .Utf16)
+    for pattern in ["self. and", "self. or", "self. if", "self.\n", "C. if", "C. ready"] {
+        let at = source.find(pattern)? + pattern.find(".")? + 1
+        let list = suggestions(doc, result.index, at).get()?
+        assert [item.label.clone() for item in list.items] == ["ready", "go"]
+        for item in list.items {
+            assert item.kind == .Method
+            assert item.text_edit.clone().get()?.range == doc.range(at, at).get()?
+        }
+    }
+    // Whitespace after a dot is legal in a complete member access.
+    assert hit_at(result.index, source.find("C. ready")? + 3).get()?.id == 1
+}
+
+test "a receiver dot in an unclosed call keeps later methods available" {
+    let source = "class C:\n    def go(self):\n        print(self.\n    def ready(self): pass\n"
+    let result = analyze_source(source)
+    let doc = heme.Document.new("untitled:broken", "python", 1, source.clone(), .Utf16)
+    let at = source.find("self.")? + 5
+    let list = suggestions(doc, result.index, at).get()?
+    assert [item.label.clone() for item in list.items] == ["go", "ready"]
+    assert result.problems.len() == 1 && result.problems[0].code == "unclosed-bracket"
+}
+
 test "completion limits can be refined by typing more characters" {
     let source = ""
     for i in 0..101 { source.push("def entry$i(): pass\n") }

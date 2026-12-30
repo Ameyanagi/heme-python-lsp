@@ -75,6 +75,33 @@ priv fn name_end(source: str, start: u64) -> u64 {
     i
 }
 
+priv fn horizontal_space(source: str, start: u64) -> u64 {
+    let i = start
+    while i < source.len() {
+        let b = source.byte(i)
+        if b != ' ' && b != '\t' && b != 12 { break }
+        i += 1
+    }
+    i
+}
+
+// Brackets and short formatted strings can span physical lines. Only split
+// at a statement that cannot continue an expression. In particular, "if",
+// "else", "for", "async for" and "yield from" must remain legal here.
+priv fn statement_keyword(source: str, start: u64, end: u64) -> bool {
+    match source[start..end] {
+        "def" | "class" | "import" | "return" | "pass" | "del" | "global" | "assert" |
+        "nonlocal" | "while" | "with" | "raise" | "try" | "except" | "break" | "continue" |
+        "elif" | "finally" => true,
+        "async" => {
+            let word = horizontal_space(source, end)
+            let next = source[word..name_end(source, word)]
+            next == "def" || next == "with"
+        },
+        _ => false,
+    }
+}
+
 priv fn punctuation_end(source: str, start: u64) -> u64 {
     let b = source.byte(start)
     if b >= 128 { return start + std.text.decode_char(source, start).len }
@@ -116,6 +143,9 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
     stmt.tokens.clear()
     scan.brackets.clear()
     let i = scan.at
+    // Save the start of a continuation line until its first token is known.
+    // The offset is always positive because it follows a line break.
+    let continuation: u64 = 0
     // Skip only a leading byte order mark. Spans still address the exact
     // document, including the bytes occupied by the mark.
     if i == 0 && source.starts_with("\u{feff}") { i = 3 }
@@ -136,24 +166,34 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
         }
         if line_break(b) {
             i = after_break(source, i)
-            if !stmt.tokens.is_empty() && scan.brackets.is_empty() { break }
             if stmt.tokens.is_empty() { stmt.indent = 0 }
+            else if scan.brackets.is_empty() { break }
+            else { continuation = i }
             continue
         }
         if b == '\\' && i + 1 < source.len() && line_break(source.byte(i + 1)) {
             i = after_break(source, i + 1)
+            continuation = 0
             continue
         }
 
+        let start = i
+        i = name_end(source, start)
+        if continuation != 0 {
+            if i > start && statement_keyword(source, start, i) {
+                // Let the next statement process its own indentation.
+                i = continuation
+                break
+            }
+            continuation = 0
+        }
         scan.count += 1
         if scan.count > 250000 {
             scan.limited = true
             break
         }
-        let start = i
         let kind = Kind.Other
         let depth = scan.brackets.len()
-        i = name_end(source, start)
         if i > start { kind = .Name }
         if i < source.len() && quote(source.byte(i)) && (start == i || string_prefix(source[start..i])) {
             let quoted = literal(source, i, 0)

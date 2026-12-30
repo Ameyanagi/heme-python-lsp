@@ -55,32 +55,12 @@ priv struct Literal {
     limited: bool = false
 }
 
-priv fn horizontal_space(source: str, start: u64) -> u64 {
-    let i = start
-    while i < source.len() {
-        let b = source.byte(i)
-        if b != ' ' && b != '\t' && b != 12 { break }
-        i += 1
-    }
-    i
-}
-
-// Modern replacement fields may span lines even inside a short string.
-// Recover at an unmistakable new statement, not every physical newline.
+// Short replacement fields share the scanner's statement boundaries.
 priv fn statement_after_break(source: str, start: u64, depth: u64) -> bool {
     let at = horizontal_space(source, start)
     let end = name_end(source, at)
     if end == at { return false }
-    let name = source[at..end]
-    match name {
-        "def" | "class" | "import" | "return" | "pass" | "del" | "global" |
-        "nonlocal" | "while" | "with" | "raise" | "try" | "except" | "break" | "continue" => return true,
-        "async" => {
-            let word = horizontal_space(source, end)
-            return source[word..name_end(source, word)] == "def"
-        },
-        _ => (),
-    }
+    if statement_keyword(source, at, end) { return true }
     // Keyword arguments in a nested call and the field debug syntax
     // f"{value=}" are both legal. A new top-level assignment is not.
     if depth != 0 { return false }

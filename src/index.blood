@@ -12,6 +12,7 @@ priv struct Index {
 priv struct Definition {
     name: Span
     signature: Span
+    status: HeaderStatus
     end: u64
     body: u64
     role: Role

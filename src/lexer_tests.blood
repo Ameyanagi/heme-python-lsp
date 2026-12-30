@@ -64,6 +64,65 @@ test "broken strings and closing brackets recover on a new logical line" {
     assert scan.problems[3].code == "unclosed-bracket"
 }
 
+test "a hard statement keyword ends an unclosed group and preserves the next indentation" {
+    for tail in ["def later(): pass", "async def later(): pass", "class Later: pass", "return value", "import later"] {
+        for line in ["\n", "\r\n", "\r"] {
+            let source = "x = call([1, # in progress$line    # blank$line\t$tail"
+            let scan = Scanner {}
+            let first = next_statement(source, mut scan)
+            assert first.broken && words(source, first) == ["x", "call"]
+            assert scan.problems.len() == 1 && scan.problems[0].code == "unclosed-bracket"
+            assert snippet(source, scan.problems[0].span) == "["
+            let second = next_statement(source, mut scan)
+            assert !second.broken && second.indent == 8
+            assert source[second.tokens[0].span.start..] == tail
+            assert scan.at == source.len()
+        }
+    }
+}
+
+test "valid continuations never split at expression keywords or keyword lookalikes" {
+    let source = r####"items = [
+    transform(row)
+    async for row in stream
+    if row
+]
+other = (
+    value
+    if flag
+    else fallback
+)
+callback = (
+    lambda x:
+    not x
+)
+wait = (
+    await fetch()
+)
+item = (
+    yield
+    from source
+)
+call(
+    "def",
+    """line
+class Inside: pass
+""",
+    default=None,
+    class_name=1,
+    return_value=2,
+    def表=3,
+)
+"####
+    let scan = Scanner {}
+    for _ in 0..6 {
+        let stmt = next_statement(source, mut scan)
+        assert !stmt.broken && !stmt.tokens.is_empty()
+    }
+    assert scan.at == source.len()
+    assert scan.problems.is_empty()
+}
+
 test "unterminated triple quotes mark only the opening delimiter" {
     let source = "rf'''before\n# still a string\ndef fake():\n"
     let scan = Scanner {}

@@ -47,16 +47,15 @@ priv fn parameters(mut builder: Builder, source: str, parent: u64, child: u64,
 }
 
 priv fn analyze_header(mut builder: Builder, source: str, parent: u64, child: u64, tokens: [Token], head: Header) {
-    let tail = tokens[(head.name + 1)..head.colon]
+    expression(mut builder, source, parent, tokens[(head.name + 1)..head.arguments])
+    let tail = tokens[head.arguments..head.colon]
+    if tail.is_empty() { return }
     if head.is_class {
         expression(mut builder, source, parent, tail)
         return
     }
-    let left = separator(source, tail, 0, 0, "(")
-    if left == tail.len() { return }
-    let right = group_end(tail, left)
-    expression(mut builder, source, parent, tail[..left])
-    parameters(mut builder, source, parent, child, tail[(left + 1)..right], 1, builder.scopes[parent].is_class)
+    let right = group_end(tail, 0)
+    parameters(mut builder, source, parent, child, tail[1..right], 1, builder.scopes[parent].is_class)
     // Parentheses in a return annotation never open a second parameter list.
     if right < tail.len() { expression(mut builder, source, parent, tail[(right + 1)..]) }
 }

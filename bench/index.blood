@@ -36,6 +36,39 @@ pub fn bench_index_expressions(mut b: std.perf.Bencher) -> u64 {
     measure_index(mut b, source)
 }
 
+// Exercise continuation lines both in isolation and through name resolution.
+// Each group contains a keyword argument and a comprehension filter, which
+// need to stay inside their enclosing statement during error recovery.
+priv fn multiline_calls() -> str {
+    let source = "def read(item): return item\n"
+    for i in 0..400 {
+        source.push("data_$i = collect(\n")
+        source.push("    [read(item)\n        for item in rows\n        if item.active],\n")
+        source.push("    default=None,\n)\n")
+    }
+    source
+}
+
+pub fn bench_scan_multiline(mut b: std.perf.Bencher) -> u64 {
+    let source = multiline_calls()
+    b.set_bytes_per_iter(source.len())
+    let checksum: u64 = 0
+    while b.step() {
+        let scan = Scanner {}
+        let stmt = Statement {}
+        while scan.at < source.len() && !scan.limited {
+            scan_statement(source, mut scan, mut stmt)
+            checksum += stmt.tokens.len()
+        }
+        checksum += scan.problems.len()
+    }
+    checksum
+}
+
+pub fn bench_index_multiline(mut b: std.perf.Bencher) -> u64 {
+    measure_index(mut b, multiline_calls())
+}
+
 pub fn bench_complete_prefix(mut b: std.perf.Bencher) -> u64 {
     let source = sample_functions(500)
     let result = analyze_source(source)

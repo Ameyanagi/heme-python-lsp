@@ -1,10 +1,17 @@
 namespace pythonls
 
 @derive(Copy)
+priv enum HeaderStatus { Complete, MissingColon, MissingParameters }
+
+@derive(Copy)
 priv struct Header {
     name: u64
+    // Token after the name and optional type parameter list.
+    arguments: u64
+    // With a missing colon the header consumes the entire statement.
     colon: u64
     is_class: bool
+    status: HeaderStatus = .Complete
 }
 
 priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Option<Header> {
@@ -15,23 +22,30 @@ priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Opti
     let is_class = spelling(source, tokens[keyword]) == "class"
     if is_class && keyword != 0 { return .None }
     if !is_class && spelling(source, tokens[keyword]) != "def" { return .None }
-    let parameters = false
-    for i in (name + 1)..tokens.len() {
-        if tokens[i].depth != 0 { continue }
-        let word = spelling(source, tokens[i])
-        if word == "(" { parameters = true }
-        if word == ":" {
-            if !is_class && !parameters { return .None }
-            return .Some(Header { name, colon: i, is_class })
-        }
+    let arguments = name + 1
+    if arguments < tokens.len() && spelling(source, tokens[arguments]) == "[" {
+        if tokens[arguments].close == 0 { return .None }
+        arguments += tokens[arguments].close + 1
     }
-    if !stmt.broken && (is_class || parameters) {
-        let last = tokens[tokens.len() - 1]
-        if spelling(source, last) != "\\" {
-            report(mut problems, last.span, "missing-colon", "Expected ':' after the declaration")
-        }
+    let parameters = arguments < tokens.len() && spelling(source, tokens[arguments]) == "("
+    let after = arguments
+    if parameters {
+        if tokens[arguments].close == 0 { return .None }
+        after += tokens[arguments].close + 1
     }
-    .None
+    let colon = separator(source, tokens, after, 0, ":")
+    if !is_class && !parameters {
+        if colon != arguments || colon == tokens.len() { return .None }
+        report(mut problems, tokens[name].span, "missing-parameters", "Expected a parameter list after the function name")
+        return .Some(Header { name, arguments, colon, is_class, status: .MissingParameters })
+    }
+    if colon < tokens.len() { return .Some(Header { name, arguments, colon, is_class }) }
+    // A complete declaration with a deleted colon still owns its suite.
+    // Keep the source spelling so navigation and hover never invent a byte.
+    let last = tokens[tokens.len() - 1]
+    if stmt.broken || spelling(source, last) == "\\" { return .None }
+    report(mut problems, last.span, "missing-colon", "Expected ':' after the declaration")
+    .Some(Header { name, arguments, colon, is_class, status: .MissingColon })
 }
 
 // Show only the first nonblank line of a plain docstring. Keep the original
@@ -59,7 +73,10 @@ priv fn summary(source: str, tokens: [Token]) -> Option<Span> {
 }
 
 priv fn missing_body(builder: Builder, mut problems: Vec<Problem>) {
-    let end = builder.definitions[builder.scopes[builder.current].owner].signature.end
+    let owner = builder.definitions[builder.scopes[builder.current].owner]
+    // Report only the primary error on a recovered header.
+    if !(owner.status is .Complete) { return }
+    let end = owner.signature.end
     report(mut problems, Span { start: end - 1, end }, "missing-body", "Expected an indented body after this declaration")
 }
 
@@ -104,18 +121,19 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     let name = tokens[head.name]
     let id = builder.definitions.len()
     let child = builder.scopes.len()
-    let signature = Span { start: tokens[0].span.start, end: tokens[head.colon].span.end }
+    let first_body = std.num.min(head.colon + 1, tokens.len())
+    let signature = Span { start: tokens[0].span.start, end: tokens[first_body - 1].span.end }
     let role = if head.is_class { Role.Plain }
         else { declaration_role(source, pending, stmt.indent, name, builder.scopes[parent].is_class) }
     builder.definitions.push(Definition {
-        name: name.span, signature, end: builder.last_end, body: child, is_class: head.is_class, role, group: id
+        name: name.span, signature, status: head.status, end: builder.last_end, body: child, is_class: head.is_class, role, group: id
     })
     register_definition(mut builder, parent, spelling(source, name), id, stmt.indent)
     builder.scopes[parent].last_overload = if role is .Overload { .Some(builder.definitions[id].group) } else { .None }
     builder.candidates.push(Candidate { span: name.span, scope: parent, origin: .Declaration(id) })
     builder.scopes.push(Scope { parent, indent: stmt.indent, depth, owner: id, is_class: head.is_class })
     analyze_header(mut builder, source, parent, child, tokens, head)
-    let body = tokens[(head.colon + 1)..]
+    let body = tokens[first_body..]
     if body.is_empty() {
         builder.current = child
         builder.waiting = true

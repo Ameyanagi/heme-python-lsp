@@ -9,8 +9,11 @@ priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Toke
         origin = .Member { owner: tokens[i - 2].span, access }
     }
     builder.candidates.push(Candidate { span: token.span, scope, origin })
+    // A later name can be the next argument or a keyword such as "and".
+    // Only an adjacent member name can provide the edit at the dot itself.
     if origin is .Bare && i + 1 < tokens.len() && spelling(source, tokens[i + 1]) == "." &&
-        (i + 2 == tokens.len() || !(tokens[i + 2].kind is .Name)) {
+        (i + 2 == tokens.len() || !(tokens[i + 2].kind is .Name) ||
+         tokens[i + 2].span.start != tokens[i + 1].span.end) {
         let at = tokens[i + 1].span.end
         builder.candidates.push(Candidate {
             span: Span { start: at, end: at }, scope, origin: .Member { owner: token.span, access: .Read }
@@ -50,8 +53,10 @@ priv fn targets(mut builder: Builder, source: str, scope: u64, tokens: [Token], 
             let receiver = end + 1 < tokens.len() &&
                 (spelling(source, tokens[end + 1]) == "." || spelling(source, tokens[end + 1]) == "[")
             if subscript || receiver {
-                expression(mut builder, source, scope, tokens[(i + 1)..end])
-                i = end + 1
+                // The opener carries the generator's scope information.
+                let after = std.num.min(tokens.len(), end + 1)
+                expression(mut builder, source, scope, tokens[i..after])
+                i = after
                 continue
             }
         } else if token.kind is .Name {
