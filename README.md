@@ -169,10 +169,18 @@ env -u DISPLAY scripts/test-editors.sh
 
 The fetch step creates Blood's initial package receipt and checks that the
 committed lockfile did not change. `verify.sh` runs the native, VM, release
-and randomized tests and builds the server. The editor test builds the VSIX
-and exercises both the development copy and an isolated installation in
-Restricted Mode. Each gets three fresh profiles for Python-file activation,
-the example command and a user opt-out that conflicts with the workspace.
+and randomized tests and builds the server.
+
+The editor test starts with [`scripts/test-package.sh`](scripts/test-package.sh).
+Run that script separately to check the VSIX without starting VS Code. It
+uses `unzip` to check that temporary drafts and extra binaries stay out of
+the archive and that the bundled server and example match the originals.
+The [extension manifest](editors/vscode/package.json) lists the files to ship.
+
+The editor test exercises both the development copy and an isolated VSIX
+installation in Restricted Mode. Each gets three fresh profiles to test
+opening a Python file, running the example command and starting with a
+user opt-out that conflicts with the workspace.
 It checks navigation, Outline, completion, diagnostics, edits, undo, language
 changes and live toggling. An independent hover provider stays available
 when Heme is disabled. The test also checks that workspace files stay untouched.

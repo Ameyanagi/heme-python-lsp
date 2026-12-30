@@ -10,6 +10,18 @@
     "type": "git",
     "url": "https://github.com/Ameyanagi/heme-python-lsp.git"
   },
+  "files": [
+    "extension.cjs",
+    "package.nls.json",
+    "package.nls.ja.json",
+    "LICENSE.txt",
+    "bin/linux-x64/heme-python-lsp",
+    "examples/greeter.py",
+    "node_modules/**/{lib,dist}/**/*.js",
+    "node_modules/semver/**/*.js",
+    "node_modules/**/package.json",
+    "node_modules/**/{LICENSE,LICENSE.md,License.txt,thirdpartynotices.txt}"
+  ],
   "engines": {
     "vscode": "^1.91.0"
   },

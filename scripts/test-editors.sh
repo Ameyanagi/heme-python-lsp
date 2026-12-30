@@ -3,7 +3,7 @@
 # folders. An explicit archive path runs just the installation tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# == 0 ]]; then scripts/package.sh; fi
+if [[ $# == 0 ]]; then scripts/test-package.sh; fi
 vsix=${1:-dist/heme-python-linux-x64.vsix}
 # Keep VS Code's temporary symlinks out of Blood's package scan.
 mkdir -p .blood
