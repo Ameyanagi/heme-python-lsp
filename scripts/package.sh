@@ -9,6 +9,7 @@ fi
 scripts/build.sh
 mkdir -p dist
 install -Dm755 heme-python-lsp editors/vscode/bin/linux-x64/heme-python-lsp
+install -Dm644 examples/greeter.py editors/vscode/examples/greeter.py
 npm ci --prefix editors/vscode --ignore-scripts --no-audit --no-fund
 # VS Code exposes this text in the extension details. Keep the two
 # original-code licenses distinct from upstream notices.

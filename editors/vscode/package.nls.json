@@ -1,0 +1,15 @@
+{
+  "description": "Navigate declarations, complete names and find structural errors in individual Python files.",
+  "localOnly": "Heme Python uses a local executable for files and unsaved Python documents.",
+  "command.openExample": "Open Example",
+  "config.enabled": "Run Heme Python analysis on this machine. Turn it off to avoid overlapping results with Pylance or another Python language server. Changes take effect immediately.",
+  "status.settings": "Manage Heme Python Analysis",
+  "status.starting": "Heme Python starting",
+  "status.active": "Heme Python active",
+  "status.local": "Lexical analysis of this document only. No type inference or import resolution.",
+  "status.off": "Heme Python off",
+  "status.disabled": "Analysis is disabled in user settings. Other Python extensions are unaffected.",
+  "status.failed": "Heme Python failed to start",
+  "status.stopped": "Heme Python stopped",
+  "status.unavailable": "See Heme Python in Output. Turn analysis off and on to retry."
+}

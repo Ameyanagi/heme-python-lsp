@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict')
+const { readFileSync, realpathSync } = require('node:fs')
+const path = require('node:path')
 const vscode = require('vscode')
 
 async function waitFor(check, message) {
@@ -9,21 +11,120 @@ async function waitFor(check, message) {
   assert.fail(message)
 }
 
-exports.run = async function () {
-  assert.equal(vscode.workspace.isTrusted, false, 'Exercise an untrusted folder')
-  const extension = vscode.extensions.getExtension('heme-local.heme-python')
-  assert.ok(extension, 'The installed extension must be enabled in Restricted Mode')
-  assert.equal(extension.extensionPath, process.env.HEME_PYTHON_EXTENSION)
-  const plain = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'def f(): pass' })
-  await vscode.window.showTextDocument(plain)
-  assert.equal(extension.isActive, false)
+const problems = doc => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-python')
+const definitions = (doc, at) => vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, at)
+
+async function exerciseExample(extension, disabled) {
+  const config = () => vscode.workspace.getConfiguration('heme-python')
+  const setEnabled = value => config().update('enabled', value, vscode.ConfigurationTarget.Global)
+  const original = config().inspect('enabled').globalValue
+  assert.equal(original, disabled ? false : undefined)
+  const source = readFileSync(path.join(process.env.HEME_PYTHON_EXTENSION, 'examples', 'greeter.py'), 'utf8')
+  await vscode.commands.executeCommand('heme-python.openExample')
+  await waitFor(() => extension.isActive, 'The example command should activate Heme Python')
+  let editor = vscode.window.activeTextEditor
+  let doc = editor.document
+  assert.ok(doc.isUntitled && doc.isDirty)
+  assert.equal(doc.languageId, 'python')
+  assert.equal(doc.getText(), source)
+  const call = doc.positionAt(source.indexOf('greet("Ada")'))
+  const target = doc.positionAt(source.indexOf('greet(name:'))
+  assert.ok(editor.selection.isEmpty && editor.selection.active.isEqual(call))
+  // The workspace file has its own greet declaration and a structural
+  // error. An open file and an unsaved tab must have independent results.
+  const other = await vscode.workspace.openTextDocument(process.env.HEME_PYTHON_FIXTURE)
+  const otherCall = new vscode.Position(1, 0)
+  const otherSilent = async () => problems(other).length === 0 && (await definitions(other, otherCall)).length === 0
+  const active = async () => {
+    const found = await definitions(doc, call)
+    return found.length === 1 && found[0].uri.toString() === doc.uri.toString() && found[0].range.start.isEqual(target)
+  }
+  const silent = async () => problems(doc).length === 0 && (await definitions(doc, call)).length === 0
+  const issue = () => problems(doc).length === 1 && problems(doc)[0].code === 'unexpected-bracket'
+  const appendError = async () => {
+    assert.ok(await editor.edit(edit => edit.insert(doc.lineAt(call.line).range.end, ']')))
+  }
+
+  if (disabled) {
+    // Activation has settled. The folder explicitly requests analysis,
+    // but the user's opt-out must leave this draft without a provider.
+    await appendError()
+    assert.ok(await silent(), 'A workspace setting must not enable the server')
+    assert.ok(await otherSilent())
+    await setEnabled(true)
+  } else {
+    await waitFor(active, 'F12 should work from a cold example command')
+    await appendError()
+  }
+  await waitFor(issue, 'Expected the right bracket to be marked in the unsaved sample')
+  await waitFor(active, 'An already open document should be indexed on start')
+  await waitFor(() => problems(other).length === 1, 'The open file should receive its own diagnostic')
+  const targets = await definitions(other, otherCall)
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].uri.toString(), other.uri.toString())
+  assert.equal(targets[0].range.start.line, 0)
+  await vscode.commands.executeCommand('undo')
+  await waitFor(() => doc.getText() === source && problems(doc).length === 0, 'Undo should repair the sample')
+  assert.ok(await active())
+
+  await appendError()
+  await waitFor(issue, 'Expected a fresh diagnostic before switching languages')
+  doc = await vscode.languages.setTextDocumentLanguage(doc, 'plaintext')
+  assert.equal(doc.languageId, 'plaintext')
+  await waitFor(silent, 'Plain text should lose diagnostics and navigation')
+  assert.equal(problems(other).length, 1, 'Changing one tab to plain text must not affect the other file')
+  doc = await vscode.languages.setTextDocumentLanguage(doc, 'python')
+  editor = await vscode.window.showTextDocument(doc)
+  await waitFor(issue, 'Restoring Python mode should analyze the same text again')
+  assert.ok(await active())
+
+  // Exercise coexistence without downloading another Python extension.
+  const peer = vscode.languages.registerHoverProvider({ language: 'python', scheme: 'untitled' }, {
+    provideHover: () => new vscode.Hover('IndependentProvider')
+  })
+  const hoverSources = async () => {
+    const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, call)
+    return hovers.map(h => {
+      const text = h.contents.map(c => c.value).join(' ').replaceAll('&nbsp;', ' ')
+      if (text.includes('IndependentProvider')) return 'peer'
+      if (text.includes('friendly message')) return 'heme'
+      return text
+    }).sort()
+  }
+  try {
+    assert.deepEqual(await hoverSources(), ['heme', 'peer'])
+    await setEnabled(false)
+    await waitFor(silent, 'Turning analysis off should clear existing diagnostics and providers')
+    await waitFor(otherSilent, 'Turning analysis off applies to all open documents')
+    assert.deepEqual(await hoverSources(), ['peer'])
+    await appendError()
+    assert.ok(await silent())
+    await setEnabled(true)
+    await waitFor(() => problems(doc).length === 2, 'Turning analysis on should include edits made while off')
+    assert.ok(await active(), 'Restart must register one provider for this unsaved document')
+    assert.deepEqual(await hoverSources(), ['heme', 'peer'])
+  } finally {
+    peer.dispose()
+  }
+  await setEnabled(original)
+  if (disabled) await waitFor(silent, 'The original opt-out must take effect again')
+  const edited = doc.getText()
+  await vscode.commands.executeCommand('heme-python.openExample', vscode.Uri.file(process.env.HEME_PYTHON_FIXTURE))
+  const fresh = vscode.window.activeTextEditor.document
+  assert.ok(fresh.isUntitled && fresh.languageId === 'python')
+  assert.notEqual(fresh.uri.toString(), doc.uri.toString())
+  assert.equal(fresh.getText(), source)
+  assert.ok(!doc.isClosed && doc.getText() === edited, 'Do not replace a previous unsaved draft')
+}
+
+async function exerciseFile(extension) {
   const doc = await vscode.workspace.openTextDocument(process.env.HEME_PYTHON_FIXTURE)
   assert.equal(doc.languageId, 'python')
   const editor = await vscode.window.showTextDocument(doc)
   await waitFor(() => extension.isActive, 'Python language mode should activate the client')
 
   const command = (name, ...args) => vscode.commands.executeCommand('vscode.execute' + name + 'Provider', doc.uri, ...args)
-  const diagnostics = () => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-python')
+  const diagnostics = () => problems(doc)
   const replaceDocument = async text => {
     const all = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
     assert.ok(await editor.edit(edit => edit.replace(all, text)))
@@ -202,5 +303,30 @@ exports.run = async function () {
     edit.insert(doc.lineAt(9).range.end, 'o): pass')
   }))
   await waitFor(() => diagnostics().length === 0, 'Expected a valid dictionary and completed class header')
-  console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')
+}
+
+exports.run = async function () {
+  assert.equal(vscode.workspace.isTrusted, false, 'Exercise an untrusted folder')
+  const extension = vscode.extensions.getExtension('heme-local.heme-python')
+  assert.ok(extension, 'Heme Python must be enabled in Restricted Mode')
+  assert.equal(realpathSync(extension.extensionPath), process.env.HEME_PYTHON_EXTENSION)
+  const en = require(path.join(extension.extensionPath, 'package.nls.json'))
+  const ja = require(path.join(extension.extensionPath, 'package.nls.ja.json'))
+  assert.deepEqual(Object.keys(ja).sort(), Object.keys(en).sort())
+  assert.ok(Object.keys(en).every(key => en[key] && ja[key] && en[key] !== ja[key]))
+  const { configuration, commands } = extension.packageJSON.contributes
+  assert.equal(configuration.properties['heme-python.enabled'].scope, 'machine')
+  const { title } = commands.find(c => c.command === 'heme-python.openExample')
+  assert.ok([en['command.openExample'], ja['command.openExample']].includes(title.value ?? title))
+  const plain = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'def f(): pass\nf()]' })
+  await vscode.window.showTextDocument(plain)
+  assert.equal((await definitions(plain, new vscode.Position(1, 0))).length, 0)
+  assert.deepEqual(problems(plain), [])
+  assert.equal(extension.isActive, false, 'Plain text must leave the extension cold')
+  const start = process.env.HEME_PYTHON_START
+  if (start === 'language') await exerciseFile(extension)
+  else await exerciseExample(extension, start === 'disabled')
+  assert.equal(extension.isActive, true)
+  assert.deepEqual(problems(plain), [])
+  console.log('Heme Python passed ' + start)
 }

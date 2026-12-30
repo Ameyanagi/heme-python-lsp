@@ -1,7 +1,7 @@
 {
   "name": "heme-python",
   "displayName": "Heme Python",
-  "description": "Local Python declaration navigation, completion and structural diagnostics from Blood and Heme.",
+  "description": "%description%",
   "version": "0.1.0",
   "publisher": "heme-local",
   "private": true,
@@ -14,10 +14,30 @@
     "vscode": "^1.91.0"
   },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:python"],
+  "activationEvents": ["onLanguage:python", "onCommand:heme-python.openExample"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": true },
-    "virtualWorkspaces": { "supported": false }
+    "virtualWorkspaces": { "supported": false, "description": "%localOnly%" }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "heme-python.openExample",
+        "category": "Heme Python",
+        "title": "%command.openExample%"
+      }
+    ],
+    "configuration": {
+      "title": "Heme Python",
+      "properties": {
+        "heme-python.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%config.enabled%"
+        }
+      }
+    }
   },
   "main": "./extension.cjs",
   "dependencies": {

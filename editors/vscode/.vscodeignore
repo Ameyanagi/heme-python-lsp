@@ -1,6 +1,10 @@
 .vscodeignore
 test.cjs
 package-lock.json
+bin/**
+!bin/linux-x64/heme-python-lsp
+examples/**
+!examples/greeter.py
 node_modules/**/*.ts
 node_modules/**/*.map
 node_modules/**/README.md

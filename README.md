@@ -14,19 +14,17 @@ build downloads the locked dependencies. Run these commands at the repo root.
 ```sh
 scripts/package.sh
 code --install-extension "$PWD/dist/heme-python-linux-x64.vsix"
-code examples/greeter.py
 ```
 
 The VSIX includes the native server, so the machine running it only needs
 a compatible Linux x64 VS Code extension host (VS Code 1.91 or later).
-Reload the window after replacing an installed copy. The extension activates
-on local and untitled Python documents. It always launches
-`bin/linux-x64/heme-python-lsp` from its own installation directory.
-To see only this provider's results, disable other Python language servers
-in the test profile. To remove it, run `code --uninstall-extension heme-local.heme-python`.
+Reload the window after replacing an installed copy.
 
-In [the sample](examples/greeter.py), place the cursor on `greet` after the
-rocket. **F12** jumps to the name on the `def` line, and **Shift+F12** finds
+Press **Ctrl+Shift+P** and choose **Heme Python: Open Example**
+(**Heme Python: サンプルを開く**). The command opens [the bundled sample](examples/greeter.py)
+in a fresh, unsaved Python tab, even with no Python file open. It writes
+nothing to the workspace. The cursor starts on `greet` after the rocket.
+**F12** jumps to the name on the `def` line, and **Shift+F12** finds
 the call inside `welcome` too. Hover shows the signature and the first
 nonblank docstring line. Expand `Greeter` in Outline to find `welcome`.
 Try replacing the call name with `gre` and pressing **Ctrl+Space**.
@@ -35,19 +33,45 @@ After accepting a completion, leave the caret just before `(` and press
 
 ```python
 class Greeter:
+    """Build a greeting."""
+
     def welcome(self, name: str) -> str:
+        """Say hello to one person."""
         return greet(name)
+
 
 def greet(name: str) -> str:
     """Return a friendly message."""
     return f"Hello, {name}!"
 
+
 message = "🚀"; greet("Ada")
-# greet("Ada") here is a comment
+# A comment mentioning greet("Ada") is not a call.
 ```
 
-Append `]` after the call to see an error on that character. Delete it to
-clear the diagnostic. The file does not need to be saved.
+Append `]` after the call to see an error on that character. Press **Ctrl+Z**
+to undo the edit and clear the diagnostic. No save is needed.
+
+### Working alongside Pylance
+
+Heme Python uses VS Code's existing Python language mode. It starts by
+default for Python files and untitled Python tabs, including in Restricted
+Mode. Pylance and other providers may offer overlapping results. Heme does
+not inspect installed extensions or change their settings.
+
+To leave another provider in charge, open **Language Status** in a Python
+tab and select **Manage Heme Python Analysis**, or search User Settings for
+`heme-python.enabled`. Turn it off to stop the server and clear Heme's
+diagnostics and navigation. The example command stays available. Turn it
+back on to analyze open tabs, including unsaved edits, without a reload.
+
+The [machine-scoped setting](https://code.visualstudio.com/api/references/contribution-points#contributes.configuration)
+belongs in User Settings. Workspace settings cannot enable the server or
+select an executable. The extension runs only its bundled
+`bin/linux-x64/heme-python-lsp`. If Language Status reports a failed start
+or an unexpected stop, check **Heme Python** in the Output panel, then
+switch analysis off and on to retry. To uninstall, run
+`code --uninstall-extension heme-local.heme-python`.
 
 ## Use another editor
 
@@ -143,14 +167,17 @@ env -u DISPLAY scripts/test-editors.sh
 
 The fetch step creates Blood's initial package receipt and checks that the
 committed lockfile did not change. `verify.sh` runs the native, VM, release
-and randomized tests and builds the server. The editor test builds the VSIX,
-installs it into a temporary profile and exercises real VS Code commands on a
-copy of the sample in Restricted Mode. It checks automatic activation,
-navigation, Outline, completion, diagnostics and unsaved incremental edits.
+and randomized tests and builds the server. The editor test builds the VSIX
+and exercises both the development copy and an isolated installation in
+Restricted Mode. Each gets three fresh profiles for Python-file activation,
+the example command and a user opt-out that conflicts with the workspace.
+It checks navigation, Outline, completion, diagnostics, edits, undo, language
+changes and live toggling. An independent hover provider stays available
+when Heme is disabled. The test also checks that workspace files stay untouched.
 It needs `timeout` and, on headless Linux, `xvfb-run` and `xauth`. Set
 `VSCODE_BIN` to the VS Code executable if `code` is outside PATH.
-`VSCODE_CLI` can select the installer separately. To retest an existing
-archive, pass the VSIX path as the first argument to `scripts/test-editors.sh`.
+`VSCODE_CLI` can select the installer separately. To run just the installed
+tests on an existing archive, pass its path to `scripts/test-editors.sh`.
 
 Use `blood bench --frozen --samples 15` to measure tokenization, snapshot
 indexing and cached prefix completion. The [Blood benchmarks](bench/index.blood)

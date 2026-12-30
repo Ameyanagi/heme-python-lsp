@@ -1,0 +1,15 @@
+{
+  "description": "Python ファイルごとに、宣言への移動、名前の補完、構文上の一部の誤りの検出を行います。",
+  "localOnly": "Heme Python は、ファイルと未保存の Python 文書をローカルの実行ファイルで解析します。",
+  "command.openExample": "サンプルを開く",
+  "config.enabled": "この端末で Heme Python による解析を有効にします。Pylance などの Python 言語サーバーと結果が重複する場合はオフにしてください。変更はすぐに反映されます。",
+  "status.settings": "Heme Python の解析設定を開く",
+  "status.starting": "Heme Python を起動中",
+  "status.active": "Heme Python が動作中",
+  "status.local": "この文書だけを字句解析します。型の推論やインポート先の解決は行いません。",
+  "status.off": "Heme Python はオフです",
+  "status.disabled": "ユーザー設定で解析が無効になっています。他の Python 拡張機能には影響しません。",
+  "status.failed": "Heme Python の起動に失敗しました",
+  "status.stopped": "Heme Python が停止しました",
+  "status.unavailable": "出力パネルで Heme Python を確認してください。再試行するには、解析をオフにしてから再度オンにします。"
+}
