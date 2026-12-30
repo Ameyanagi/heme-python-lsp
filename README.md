@@ -132,8 +132,32 @@ untitled Python drafts and ignores other language IDs even for `.py` paths.
   statement such as `def`, `class` or `return` on a later line. Diagnostics
   are capped at 64 per document.
 - **Synchronization** uses Heme's negotiated UTF-8, UTF-16 or UTF-32 ranges.
-  Heme applies each change in order. The server rebuilds the edited file's
-  index once per committed snapshot and drops it on close or invalidation.
+  Heme applies each change in order. The server updates one index per open
+  document after each committed change and discards it on close or invalidation.
+
+### How edits update the index
+
+The server compares the new text with Heme's previous snapshot, including
+after a full-text replacement or a batch of edits. Identical text reuses
+the index and republishes diagnostics with the new document version.
+
+- For a [statement inside a function or class](src/body_edit.blood), the
+  scanner checks both versions. If indentation, local bindings and the
+  point where scanning resumes agree, it replaces just that statement's
+  names, references and diagnostics. This also works inside multiline calls.
+- Otherwise, the [module scanner](src/analysis.blood) restarts before the
+  changed lines and continues until a safe top-level statement in the
+  unchanged suffix. It keeps decorators, overloads and unfinished suites
+  together. Edits that change byte lengths still require moving later ranges.
+- A [change to module bindings or class members](src/incremental.blood)
+  can affect earlier calls. The server then replays module bindings in
+  source order and resolves references across the document again. For
+  example, adding `name = 1` can hide a function used above the edit.
+
+The cache holds statement offsets, module writes and restart positions
+alongside the index. A missing or stale snapshot, a previous analysis limit
+or a full set of 64 diagnostics triggers a clean scan on the next text
+change. An unterminated construct can require scanning to the end of the file.
 
 ### Limits
 
@@ -198,6 +222,20 @@ benchmarks index a line of 100,000 emoji literals and convert 64 diagnostics,
 with and without related bracket locations. Results depend on the host and
 exclude transport time.
 
+Use `blood bench --frozen -k edit` for the [edit benchmarks](bench/edits.blood).
+They alternate between two prepared documents, including the cost of
+finding the changed lines. Compare `edit_annotation` with `edit_rebuild` for a
+500-function module. The same suite covers an inserted first line, a new
+scope and a shadowed name. Use `blood bench --frozen -k method` to compare
+changing one member call with rebuilding a class of 500 generated methods.
+
+The [differential tests](src/incremental_tests.blood) compare the cached
+index with a clean scan after each edit, including unresolved names and
+binding order. The [client tests](src/incremental_client_tests.blood)
+compare the editor responses with a fresh open in all three position
+encodings. Run more edit streams with
+`blood test --frozen --release -k incremental --tag property --seeds 4096`.
+
 The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
 verifies a specific VS Code archive by SHA-256. It also runs ShellCheck and
 the native tests under AddressSanitizer. The scripts do not publish anything.
@@ -215,8 +253,6 @@ information.
 
 Further work on this service and Heme includes the following.
 
-- Use Heme's previous snapshot and changed lines to re-scan only the
-  affected logical statements and their dependents.
 - Typed signature-help and code-action handlers, for parameter hints and
   narrowly scoped repairs such as inserting a missing colon.
 - Cancellation and background analysis with version checks for larger files.
