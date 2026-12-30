@@ -33,7 +33,7 @@ priv fn diagnostic_items(doc: heme.Document, move problems: Vec<Problem>) -> Vec
         let severity: heme.Severity = if problem.code == "analysis-limit" { .Information } else { .Error }
         let issue = heme.Diagnostic {
             range, severity, source: .Some("heme-python")
-            code: .Some(move problem.code), message: move problem.message
+            code: .Some(.Text(move problem.code)), message: move problem.message
         }
         if problem.opener is .Some(span) && ranges.lookup(span) is .Some(first) {
             issue.related_information.push(heme.RelatedInformation {
@@ -81,7 +81,7 @@ priv fn overload_preview(mut text: str, source: str, index: Index, id: u64) {
     }
 }
 
-priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
     let .Some(hit) = selected_hit(index, ctx, pos) else { return .Empty }
@@ -95,7 +95,8 @@ priv fn hover(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.
     .Value(heme.Hover { text, range: doc.range(hit.span.start, hit.span.end) })
 }
 
-priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<heme.GotoResult> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
     let .Some(hit) = selected_hit(index, ctx, pos) else { return .Empty }
@@ -110,19 +111,20 @@ priv fn definition(mut state: Python, ctx: heme.Context, pos: heme.Position) -> 
             if doc.range(name.start, name.end) is .Some(other) { locations.push(doc.location(other)) }
         }
     }
-    .Value(move locations)
+    .Value(.Locations(move locations))
 }
 
-priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+priv fn references(mut state: Python, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.Location>> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
-    let .Some(hit) = selected_hit(index, ctx, pos) else { return .Empty }
+    let .Some(hit) = selected_hit(index, ctx, params.position) else { return .Empty }
     let group = index.definitions[hit.id].group
     let results: Vec<heme.Location> = []
     let cursor = doc.positions()
     for other in index.hits {
         let symbol = index.definitions[other.id]
-        if symbol.group != group || (!include && other.span == symbol.name) { continue }
+        if symbol.group != group || (!params.include_declaration && other.span == symbol.name) { continue }
         let span = other.span
         let .Some(range) = cursor.range(span.start, span.end) else { continue }
         results.push(doc.location(range))

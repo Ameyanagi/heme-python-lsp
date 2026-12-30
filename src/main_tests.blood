@@ -46,7 +46,7 @@ test "only the python language ID opens an index, independent of the filename" {
     client.open(file, "python", source)?
     assert client.diagnostics(file).get()?.diagnostics.len() == 1
     for uri in [draft, file] {
-        let targets = client.definition(uri, point(1, 0))?.get()?
+        let .Locations(targets) = client.definition(uri, point(1, 0))?.get()? else { assert false; return }
         assert targets.len() == 1 && targets[0].uri == uri
         assert targets[0].range == on_line(0, 4, 9)
     }
@@ -100,7 +100,7 @@ test "a batch uses sequential UTF-16 ranges and publishes only the final diagnos
     let diagnostics = first.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
     assert diagnostics.len() == 1
     assert diagnostics[0].source == .Some("heme-python")
-    assert diagnostics[0].code == .Some("unexpected-bracket")
+    assert diagnostics[0].code == .Some(.Text("unexpected-bracket"))
     assert diagnostics[0].severity == .Error
     assert diagnostics[0].range == on_line(2, 7, 8)
     let changes = r#"[

@@ -30,7 +30,7 @@ priv fn outline(doc: heme.Document, index: Index, parent: u64, mut cursor: u64) 
     symbols
 }
 
-priv fn document_symbols(mut state: Python, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+priv fn document_symbols(mut state: Python, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let .Some(index) = state.indexes.get_view(ctx.document.uri()) else { return .Empty }
     let cursor: u64 = 0
     .Value(outline(ctx.document, index, 0, mut cursor))
@@ -90,7 +90,7 @@ priv fn suggestions(doc: heme.Document, index: Index, at: u64) -> Option<heme.Co
     .Some(move result)
 }
 
-priv fn completion(mut state: Python, ctx: heme.Context, pos: heme.Position, _trigger: heme.CompletionTrigger)
+priv fn completion(mut state: Python, ctx: heme.Context, pos: heme.Position, _trigger: heme.CompletionTrigger, mut _client: heme.Client)
     -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
     let .Some(index) = state.indexes.get_view(doc.uri()) else { return .Empty }
