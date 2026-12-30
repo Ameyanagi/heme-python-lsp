@@ -171,5 +171,33 @@ exports.run = async function () {
   const ready = await command('Definition', word(6, 'ready').end)
   assert.equal(ready.length, 1)
   assert.ok(ready[0].range.isEqual(word(7, 'ready')))
+
+  const headers = [
+    'class Foo: pass',
+    'def run(match):',
+    '    match[0]: Foo = Foo()',
+    '    return Foo()',
+    'd = {"k": f"{1:10"}',
+    'def survive(',
+    '    item: Foo,',
+    ') -> Foo: return item',
+    'class View(Fo'
+  ].join('\n')
+  const current = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
+  assert.ok(await editor.edit(edit => edit.replace(current, headers)))
+  await waitFor(() => diagnostics().length === 2, 'Expected a broken format specifier and an open base list')
+  assert.deepEqual(diagnostics().map(d => d.code).sort(), ['unclosed-bracket', 'unterminated-string'])
+  const annotated = await command('Definition', word(3, 'Foo').start)
+  assert.equal(annotated.length, 1)
+  assert.ok(annotated[0].range.isEqual(word(0, 'Foo')))
+  const surviving = (await command('DocumentSymbol')).find(s => s.name === 'survive')
+  assert.equal(surviving.detail, '(item: Foo,) -> Foo')
+  const base = await command('CompletionItem', word(8, 'Fo').end)
+  assert.ok(base.items.some(i => i.label === 'Foo' && i.kind === vscode.CompletionItemKind.Class))
+  assert.ok(await editor.edit(edit => {
+    edit.replace(doc.lineAt(4).range, 'd = {"k": f"{1:10}"}')
+    edit.insert(doc.lineAt(8).range.end, 'o): pass')
+  }))
+  await waitFor(() => diagnostics().length === 0, 'Expected a valid dictionary and completed class header')
   console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')
 }

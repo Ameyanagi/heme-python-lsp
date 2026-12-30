@@ -1,7 +1,7 @@
 namespace pythonls
 
 // Byte spans always refer to the exact immutable Heme snapshot being indexed.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 priv struct Span { start: u64, end: u64 }
 
 @derive(Copy)
@@ -56,6 +56,9 @@ priv fn name_width(source: str, at: u64, first: bool) -> u64 {
     if b == '_' || std.text.is_ascii_alpha(b) || (!first && std.text.is_ascii_digit(b)) { return 1 }
     if b < 128 { return 0 }
     let ch = std.text.decode_char(source, at)
+    // Zero display width also covers controls. Keep those out of symbol
+    // names and exact completion edits, while accepting combining accents.
+    if ch.c < 0xa0 || ch.c == 0x2028 || ch.c == 0x2029 { return 0 }
     if std.text.is_alphabetic(ch.c) { return ch.len }
     // Include decomposed accents in the same token. This is a lexical
     // approximation, not Python's normalized XID_Start/XID_Continue tables.

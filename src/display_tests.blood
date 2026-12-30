@@ -1,0 +1,23 @@
+namespace pythonls
+
+test "display limits do not split a scalar or a visible control escape" {
+    let text = "🔬a\u{1b}計算"
+    let span = Span { start: 0, end: text.len() }
+    assert describe(text, span, 3) == "…"
+    assert describe(text, span, 5) == "🔬a…"
+    assert describe(text, span, 8) == "🔬a…"
+    assert describe(text, span, 9) == "🔬a\\x1b…"
+    assert describe(text, span, 12) == "🔬a\\x1b計…"
+    assert describe(text, span, 15) == "🔬a\\x1b計算"
+}
+
+test "display text folds Unicode line separators and preserves natural language" {
+    let text = "名前\u{2028}  第一\u{2029}　№1 • café é"
+    assert describe(text, Span { start: 0, end: text.len() }, 100) == "名前 第一 　№1 • café é"
+}
+
+test "terminal control characters do not become part of an identifier" {
+    for name in ["ab\u{1b}cd", "ab\u{7f}cd", "ab\u{85}cd", "ab\u{9b}cd", "ab\u{2028}cd", "ab\u{2029}cd"] {
+        assert name_end(name, 0) == 2
+    }
+}

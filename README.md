@@ -64,7 +64,9 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
 - **Navigation** indexes `def`, `async def` and `class`, including multiline
   headers, nested declarations and methods. Definitions select only the name.
   Hover includes a bounded signature and, when available, a short plain
-  docstring summary. References honor the client's include-declaration flag.
+  docstring summary. Previews fold line breaks and escape control characters
+  without changing the underlying source ranges. References honor the
+  client's include-declaration flag.
 - **Scope** distinguishes same-named methods in different classes and nested
   functions. Methods can be found through a known class name or a conventional
   first `self` or `cls` parameter. Local bindings include parameters, imports,
@@ -83,7 +85,8 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
 - **Completion** suggests visible declarations for a case-sensitive prefix
   and class members after a recognized dot. The edit replaces the entire
   identifier, even with the cursor in its middle. A dot followed by whitespace
-  offers an insertion that leaves the following code intact. Lists stop at
+  offers an insertion that leaves the following code intact. Bases, annotations
+  and defaults can be completed before a header is finished. Lists stop at
   100 matches and signal when more typing would narrow the results.
 - **Structural errors** flag unclosed, mismatched or unexpected brackets,
   unterminated strings, missing parameter lists such as `def greet:` and
@@ -105,7 +108,10 @@ or search across files. Forward references can precede runtime assignment.
 There is no signature selection by argument type or navigation inside
 formatted-string fields. Decorator aliases, dynamic rebinding, complex
 targets, type parameters, pattern captures and `global`/`nonlocal` directives
-can yield missed or inaccurate matches. Unicode identifier recognition uses
+can yield missed or inaccurate matches. After a dot at the end of a line, a
+following call can resolve as a bare name if the known class has no matching
+member. This editing heuristic can miss inherited or dynamic attributes.
+Unicode identifier recognition uses
 Blood's character properties and exact spelling, without Python's full XID
 and normalization rules.
 
@@ -142,8 +148,10 @@ Use `blood bench --frozen --samples 15` to measure tokenization, snapshot
 indexing and cached prefix completion. The [Blood benchmarks](bench/index.blood)
 prepare the input outside the timed loop. They cover a module with 500
 functions, 400 list comprehensions and 400 lambda calls, and a file with 400
-multiline calls timed both with and without name resolution. Results depend
-on the host and exclude transport time.
+multiline calls timed both with and without name resolution. The Unicode
+benchmarks index a line of 100,000 emoji literals and convert 64 diagnostics,
+with and without related bracket locations. Results depend on the host and
+exclude transport time.
 
 The [CI workflow](.github/workflows/ci.yml) pins the Blood setup action and
 verifies a specific VS Code archive by SHA-256. It also runs ShellCheck and

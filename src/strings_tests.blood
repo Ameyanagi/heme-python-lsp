@@ -56,3 +56,80 @@ async def recovered(): return value()
     assert result.problems[0].span.start == source.find("broken = f")? + 10
     assert ids(result.index) == [0u64, 1, 0]
 }
+
+test "an incomplete format specifier leaves the enclosing delimiter for the scanner" {
+    for broken in [r####"d = {"k": f"{a:10"}"####, "d = [f'{a:10']", "d = (t'''{a:10''')",
+            "d = {0: rf'{a:10'}", "d = {0: f'{a:{width:3'}"] {
+        let source = "$broken\ndef after(): pass\nafter()\n"
+        let result = analyze_source(source)
+        assert result.problems.len() == 1 && result.problems[0].code == "unterminated-string"
+        assert ids(result.index) == [0u64, 0]
+    }
+}
+
+test "an unescaped outer delimiter is not a fill character in a format specifier" {
+    let source = r####"def f(): pass
+x = f"{1:"^10}"
+f()
+"####
+    let result = analyze_source(source)
+    assert !result.problems.is_empty()
+    assert result.problems[0].code == "unterminated-string"
+    assert result.problems[0].span.start == source.find("f\"")? + 1
+    assert ids(result.index) == [0u64, 0]
+}
+
+test "escaped quotes, alternate fill quotes and nested expressions remain legal in format specs" {
+    let source = r####"def value(): pass
+a = f"{1:\"^10} {1:'^10} {1:\\>9}"
+b = f'{1:\'^10} {1:"^10}'
+c = f"""{1:"^10} {1:""^10}"""
+d = f"{value():{data["width"]}.{value()}f}"
+e = f"{value():\
+>10}"
+f = f"{value():表^20}"
+value()
+"####
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 0]
+}
+
+test "broken short fields preserve following property and overload decorators" {
+    let source = r####"class C:
+    def m(self):
+        x = f"{a
+    @property
+    def val(self): return 1
+    @val.setter
+    def val(self, v): pass
+    def use(self):
+        self.val = 2
+y = f'{incomplete
+@typing.overload
+# between stubs
+def g(x: int): ...
+@overload
+def g(x: str): ...
+def g(x): return x
+g(1)
+"####
+    let result = analyze_source(source)
+    assert result.problems.len() == 2
+    assert result.index.definitions[2].role is .Property
+    assert hit_at(result.index, source.find("val = 2")?).get()?.id == 3
+    assert hit_at(result.index, source.find("g(1)")?).get()?.id == 7
+}
+
+test "a chain of matrix multiplications in a formatted expression is not a decorator stack" {
+    let source = r####"def matrix(): pass
+text = f"{matrix()
+    @matrix()
+    @matrix()
+}"
+matrix()
+"####
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 0]
+}

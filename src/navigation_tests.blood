@@ -189,3 +189,61 @@ class Tail: pass
     assert symbols.len() == 4 && symbols[3].name == "Tail" && symbols[3].kind == .Class
     assert symbols[2].children.is_empty()
 }
+
+test "a receiver dot before an infix keyword leaves later code intact" {
+    for tail in ["and other", "or other", "in other", "is other", "if other else 0", "not in other"] {
+        let source = "class C:\n    def hello(self): pass\n    def run(self):\n        return self. $tail\n"
+        let result = analyze_source(source)
+        let doc = heme.Document.new("untitled:infix", "python", 1, source.clone(), .Utf16)
+        let at = source.find("self.")? + 5
+        let list = suggestions(doc, result.index, at).get()?
+        assert [item.label.clone() for item in list.items] == ["hello", "run"]
+        assert list.items[0].text_edit.clone().get()?.range == doc.range(at, at).get()?
+    }
+}
+
+test "an unresolved member on a following line retains a bare call during dot completion" {
+    let source = r#"def other(): pass
+class Greeter:
+    def hello(self): pass
+    def run(self):
+        return (
+            self.
+            other()
+        )
+"#
+    let result = analyze_source(source)
+    assert hit_at(result.index, source.find("other()\n")?).get()?.id == 0
+    let doc = heme.Document.new("untitled:dot", "python", 1, source.clone(), .Utf16)
+    let at = source.find("self.")? + 5
+    let list = suggestions(doc, result.index, at).get()?
+    assert [item.label.clone() for item in list.items] == ["hello", "run"]
+}
+
+test "a known multiline member still takes precedence over a same-named function" {
+    let source = "def read(): pass\nclass T:\n    def read(self): pass\n    def run(self): return (self.\n        read())"
+    let result = analyze_source(source)
+    assert ids(result.index) == [0u64, 1, 2, 3, 2]
+}
+
+test "partial base lists, function annotations and defaults support prefix completion" {
+    for header in ["class Sub(Read", "def fetch(x: Read", "def fetch(x = Read", "async def load(x: list[Read",
+            "def fetch(x: int, y: Read", "def fetch(x: int=wrap(Read"] {
+        let source = "class Reading: pass\n$header"
+        let result = analyze_source(source)
+        let doc = heme.Document.new("untitled:header", "python", 1, source.clone(), .Utf16)
+        let list = suggestions(doc, result.index, source.len()).get()?
+        assert list.items.len() == 1 && list.items[0].label == "Reading"
+        assert list.items[0].text_edit.clone().get()?.range == doc.range(source.len() - 4, source.len()).get()?
+    }
+    let result = analyze_source("class Reading: pass\ndef fetch(Reading: Reading = Reading(")
+    assert ids(result.index) == [0u64, 0, 0]
+}
+
+test "a return annotation is a completion site before the header colon is typed" {
+    let source = "class Reading: pass\ndef fetch(x) -> Read"
+    let result = analyze_source(source)
+    let doc = heme.Document.new("untitled:return", "python", 1, source.clone(), .Utf16)
+    let list = suggestions(doc, result.index, source.len()).get()?
+    assert list.items.len() == 1 && list.items[0].label == "Reading"
+}

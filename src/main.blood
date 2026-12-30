@@ -6,38 +6,55 @@ priv struct Python {
     indexes: Map<str, Index> = Map.new<str, Index>()
 }
 
-priv fn analyze(mut state: Python, ctx: heme.Context, mut client: heme.Client) {
-    let doc = ctx.document
-    let result = analyze_source(doc.text())
+// Nested mismatches can report their opening brackets in reverse order.
+// Convert the bounded set of spans in byte order so a long Unicode line
+// is scanned once, then emit diagnostics in their original order.
+priv fn diagnostic_ranges(doc: heme.Document, problems: [Problem]) -> Map<Span, heme.Range> {
+    let spans: Vec<Span> = []
+    for problem in problems {
+        spans.push(problem.span)
+        if problem.opener is .Some(opener) { spans.push(opener) }
+    }
+    spans.sort_by(|a, b| { a.start.cmp(b.start) })
+    let ranges = Map.new<Span, heme.Range>()
+    let cursor = doc.positions()
+    for span in spans {
+        if cursor.range(span.start, span.end) is .Some(range) { ranges.insert(span, range) }
+    }
+    ranges
+}
+
+priv fn diagnostic_items(doc: heme.Document, move problems: Vec<Problem>) -> Vec<heme.Diagnostic> {
+    if problems.is_empty() { return [] }
+    let ranges = diagnostic_ranges(doc, problems)
     let diagnostics: Vec<heme.Diagnostic> = []
-    for problem in move result.problems {
-        let .Some(range) = doc.range(problem.span.start, problem.span.end) else { continue }
+    for problem in move problems {
+        let .Some(range) = ranges.lookup(problem.span) else { continue }
         let severity: heme.Severity = if problem.code == "analysis-limit" { .Information } else { .Error }
         let issue = heme.Diagnostic {
             range, severity, source: .Some("heme-python")
             code: .Some(move problem.code), message: move problem.message
         }
-        if problem.opener is .Some(span) && doc.range(span.start, span.end) is .Some(first) {
+        if problem.opener is .Some(span) && ranges.lookup(span) is .Some(first) {
             issue.related_information.push(heme.RelatedInformation {
                 location: doc.location(first), message: "Opening bracket"
             })
         }
         diagnostics.push(move issue)
     }
+    diagnostics
+}
+
+priv fn analyze(mut state: Python, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    let result = analyze_source(doc.text())
+    let diagnostics = diagnostic_items(doc, move result.problems)
     state.indexes.insert(doc.uri().to_owned(), move result.index)
     client.publish_diagnostics(doc, move diagnostics)
 }
 
 priv fn removed(mut state: Python, _workspace: heme.Workspace, uri: str, _reason: heme.Removal, mut _client: heme.Client) {
     let _ = state.indexes.remove(uri)
-}
-
-priv fn describe(source: str, span: Span, limit: u64) -> str {
-    if span.end - span.start <= limit { return source[span.start..span.end].clone() }
-    let end = source.floor_char_boundary(span.start + limit)
-    let text = source[span.start..end].clone()
-    text.push("…")
-    text
 }
 
 priv fn selected_hit(index: Index, ctx: heme.Context, pos: heme.Position) -> Option<Hit> {

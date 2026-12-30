@@ -43,7 +43,7 @@ Box.ready()
     assert roots[1].children.len() == 2
     let method = roots[1].children[1]
     assert method.name == "go" && method.kind == .Method
-    assert method.detail == .Some("(\n        self, value: 型,\n    ) -> 型")
+    assert method.detail == .Some("(self, value: 型,) -> 型")
     assert method.range.start == point(3, 4) && method.range.end == point(7, 27)
     assert method.selection_range == on_line(3, 14, 16)
     assert roots[1].range.contains_range(method.range)

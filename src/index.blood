@@ -64,7 +64,7 @@ priv enum Access { Read, Write, Delete }
 priv enum Origin {
     Declaration { id: u64 }
     Bare
-    Member { owner: Span, access: Access }
+    Member { owner: Span, access: Access, next_line_call: bool }
 }
 
 @derive(Copy)
@@ -80,6 +80,7 @@ priv struct Builder {
     // Scope zero is the module. Only suites change the active indentation.
     scopes: Vec<Scope> = [Scope {}]
     current: u64 = 0
+    matches: Vec<MatchSuite> = []
     last_end: u64 = 0
     waiting: bool = false
     pending: Decorator = Decorator {}
@@ -125,10 +126,17 @@ priv fn resolve(builder: Builder, source: str, candidate: Candidate) -> Option<u
             let .Symbol(id) = lookup(builder.scopes, candidate.scope, name)? else { return .None }
             .Some(id)
         },
-        .Member { owner, access } => {
+        .Member { owner, access, next_line_call } => {
             let receiver = source[owner.start..owner.end]
             let scope = member_scope(builder.scopes, builder.definitions, candidate.scope, receiver)?
-            let .Symbol(id) = builder.scopes[scope].names.get_view(name)? else { return .None }
+            let member = builder.scopes[scope].names.lookup(name)
+            // A newly typed dot may sit above an existing call in parentheses.
+            // Keep a known or ambiguous class member authoritative.
+            if member.is_none() && next_line_call {
+                let .Symbol(id) = lookup(builder.scopes, candidate.scope, name)? else { return .None }
+                return .Some(id)
+            }
+            let .Some(.Symbol(id)) = member else { return .None }
             if access is .Read { return .Some(id) }
             // Assigning C.x replaces a class attribute. Only a conventional
             // instance receiver can dispatch to our known property accessor.

@@ -57,15 +57,17 @@ priv struct Literal {
 
 // Short replacement fields share the scanner's statement boundaries.
 priv fn statement_after_break(source: str, start: u64, depth: u64) -> bool {
-    let at = horizontal_space(source, start)
-    let end = name_end(source, at)
-    if end == at { return false }
-    if statement_keyword(source, at, end) { return true }
+    let end = name_end(source, start)
+    if end == start { return false }
+    if statement_keyword(source, start, end) { return true }
     // Keyword arguments in a nested call and the field debug syntax
     // f"{value=}" are both legal. A new top-level assignment is not.
     if depth != 0 { return false }
     let eq = horizontal_space(source, end)
-    if eq >= source.len() || source.byte(eq) != '=' { return false }
+    if eq >= source.len() { return false }
+    if source.byte(eq) != '=' {
+        return assignment(source[eq..punctuation_end(source, eq)])
+    }
     let value = horizontal_space(source, eq + 1)
     if value == source.len() { return false }
     let b = source.byte(value)
@@ -74,26 +76,46 @@ priv fn statement_after_break(source: str, start: u64, depth: u64) -> bool {
 
 // Inside a replacement field, '#' starts a comment in the expression but is
 // ordinary text in a format specifier such as f"{n:#08x}".
-priv fn replacement(source: str, opening: u64, level: u64, multiline: bool) -> Literal {
+priv fn replacement(source: str, opening: u64, level: u64, mark: u8, width: u64) -> Literal {
     if level >= 32 { return Literal { end: source.len(), closed: false, limited: true } }
     let depth: u64 = 0
     let spec = false
+    let decorators: u64 = 0
     let i = opening + 1
     while i < source.len() {
         let b = source.byte(i)
         if b == '}' && depth == 0 { return Literal { end: i + 1, closed: true } }
-        if !multiline && line_break(b) {
+        if width == 1 && line_break(b) {
+            if spec { break }
             let next = after_break(source, i)
-            if spec || statement_after_break(source, next, depth) { break }
+            let at = horizontal_space(source, next)
+            // A leading @ may be matrix multiplication. Keep scanning the
+            // field until a later statement confirms that recovery is needed.
+            if at < source.len() && source.byte(at) == '@' {
+                if decorators == 0 { decorators = i }
+            } else if statement_after_break(source, at, depth) {
+                if decorators != 0 { i = decorators }
+                break
+            } else if depth == 0 && at < source.len() && source.byte(at) != '#' && !line_break(source.byte(at)) {
+                decorators = 0
+            }
             i = next
             continue
         }
         if spec {
-            if b == '\\' && i + 1 < source.len() && line_break(source.byte(i + 1)) {
-                i = after_break(source, i + 1)
-                continue
+            // A format specifier is literal text. An unescaped closing quote
+            // ends a broken field before it can consume the enclosing brace.
+            if b == mark && (width == 1 || triple(source, i, mark)) {
+                return Literal { end: i + width, closed: false }
+            } else if b == '\\' && i + 1 < source.len() {
+                let next = source.byte(i + 1)
+                if line_break(next) {
+                    i = after_break(source, i + 1)
+                    continue
+                }
+                if next == mark || next == '\\' { i += 1 }
             } else if b == '{' {
-                let nested = replacement(source, i, level + 1, multiline)
+                let nested = replacement(source, i, level + 1, mark, width)
                 if !nested.closed { return nested }
                 i = nested.end
                 continue
@@ -138,7 +160,7 @@ priv fn literal(source: str, opening: u64, level: u64) -> Literal {
         } else if formatted && b == '{' {
             if i + 1 < source.len() && source.byte(i + 1) == '{' { i += 1 }
             else {
-                let field = replacement(source, i, level + 1, width == 3)
+                let field = replacement(source, i, level + 1, mark, width)
                 if !field.closed { return field }
                 i = field.end
                 continue

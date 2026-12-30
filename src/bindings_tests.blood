@@ -246,3 +246,36 @@ test "nested lambdas cannot exhaust the native stack" {
     assert result.problems.len() == 1 && result.problems[0].code == "analysis-limit"
     assert result.index.hits.is_empty()
 }
+
+test "soft keywords used as annotated assignment receivers do not hide the type" {
+    for receiver in ["match[0]", "match.val", "case.val", "case[0]", "match [0]", "case [0]"] {
+        let source = "class Foo: pass\ndef run(match, case):\n    $receiver: Foo = Foo()\n    return Foo()\n"
+        let result = analyze_source(source)
+        assert result.problems.is_empty()
+        assert ids(result.index) == [0u64, 1, 0, 0, 0]
+    }
+}
+
+test "sequence patterns and guards retain normal inline suite handling" {
+    let source = r#"def before(): pass
+def check(): pass
+def after(): pass
+def run(arg):
+    match arg:
+        case [value] if check(value): before = 1; after()
+        case _: after()
+    return before()
+before()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 1, 2, 2, 0]
+}
+
+test "a lambda key only hides its argument up to the dictionary colon" {
+    let source = "def f(): pass\nd = {lambda f: f(): f()}\n"
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 0]
+    assert result.index.hits[1].span.start == source.find(": f()}")? + 2
+}

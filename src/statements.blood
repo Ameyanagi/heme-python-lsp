@@ -1,7 +1,7 @@
 namespace pythonls
 
 @derive(Copy)
-priv enum HeaderStatus { Complete, MissingColon, MissingParameters }
+priv enum HeaderStatus { Complete, MissingColon, MissingParameters, Incomplete }
 
 @derive(Copy)
 priv struct Header {
@@ -30,7 +30,9 @@ priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Opti
     let parameters = arguments < tokens.len() && spelling(source, tokens[arguments]) == "("
     let after = arguments
     if parameters {
-        if tokens[arguments].close == 0 { return .None }
+        if tokens[arguments].close == 0 {
+            return .Some(Header { name, arguments, colon: tokens.len(), is_class, status: .Incomplete })
+        }
         after += tokens[arguments].close + 1
     }
     let colon = separator(source, tokens, after, 0, ":")
@@ -43,7 +45,9 @@ priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Opti
     // A complete declaration with a deleted colon still owns its suite.
     // Keep the source spelling so navigation and hover never invent a byte.
     let last = tokens[tokens.len() - 1]
-    if stmt.broken || spelling(source, last) == "\\" { return .None }
+    if stmt.broken || spelling(source, last) == "\\" {
+        return .Some(Header { name, arguments, colon, is_class, status: .Incomplete })
+    }
     report(mut problems, last.span, "missing-colon", "Expected ':' after the declaration")
     .Some(Header { name, arguments, colon, is_class, status: .MissingColon })
 }
@@ -88,6 +92,7 @@ priv fn close_scopes(mut builder: Builder, indent: u64) {
 }
 
 priv fn enter_statement(mut builder: Builder, source: str, stmt: Statement, mut problems: Vec<Problem>) {
+    enter_match_line(mut builder.matches, stmt.indent)
     if builder.waiting {
         if stmt.indent <= builder.scopes[builder.current].indent { missing_body(builder, mut problems) }
         else if !stmt.broken { builder.definitions[builder.scopes[builder.current].owner].summary = summary(source, stmt.tokens) }
@@ -110,7 +115,16 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     builder.pending = Decorator {}
     let .Some(head) = header(source, stmt, mut scan.problems) else {
         builder.scopes[parent].last_overload = .None
-        analyze_body(mut builder, source, parent, tokens)
+        analyze_body(mut builder, source, parent, stmt.indent, tokens)
+        return
+    }
+    if head.status is .Incomplete {
+        // Keep annotation, default and base expressions available while the
+        // user types. A temporary scope keeps parameters out of the parent.
+        builder.scopes[parent].last_overload = .None
+        let temporary = builder.scopes.len()
+        builder.scopes.push(Scope { parent })
+        analyze_header(mut builder, source, parent, temporary, tokens, head)
         return
     }
     let depth = builder.scopes[parent].depth + 1
@@ -139,6 +153,6 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
         builder.waiting = true
     } else {
         if !stmt.broken { builder.definitions[id].summary = summary(source, body) }
-        analyze_body(mut builder, source, child, body)
+        analyze_body(mut builder, source, child, stmt.indent, body)
     }
 }

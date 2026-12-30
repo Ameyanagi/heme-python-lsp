@@ -187,3 +187,60 @@ test "bracket mismatch diagnostics link the opener across Unicode positions" {
     let opener = problems[0].related_information[0].location
     assert opener.uri == "file:///demo.py" && opener.range == on_line(0, 10, 11)
 }
+
+test "hover, completion and outline escape embedded control characters without damaging Unicode" {
+    let unsafe = "🔬é\u{1b}[31m\u{7}\u{0}\u{7f}\u{85}\u{9b}"
+    let escaped = "🔬é\\x1b[31m\\x07\\x00\\x7f\\x85\\x9b"
+    let source = "def badge(x=\"$unsafe\"):\n    \"\"\"$unsafe\"\"\"\n    pass\nbadge()\nbad"
+    let server = python_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(open_source(source))?
+    let answer = server.handle(query("hover", 3, 1))?
+    let value = std.json.Cursor.new(answer[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert value == "def badge(x=\"$escaped\"):\n\n$escaped"
+    let complete = server.handle(query("completion", 4, 3))?
+    let list = std.json.Cursor.new(complete[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1 && list.items[0].detail == .Some("def badge(x=\"$escaped\"):")
+    assert list.items[0].documentation == .Some(escaped.clone())
+    let symbols = server.handle(SYMBOLS)?
+    let roots = std.json.Cursor.new(symbols[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert roots[0].detail == .Some("(x=\"$escaped\")")
+    assert roots[0].selection_range == on_line(0, 4, 9)
+}
+
+test "multiline header details fit on a single line with native text ranges" {
+    let source = "def greet(\r\n\tname: str,\r\n\texcited: bool = False,\r\n) -> str:\r\n    return name\ngr"
+    let result = analyze_source(source)
+    let doc = heme.Document.new("untitled:preview", "python", 1, source.clone(), .Utf16)
+    let cursor: u64 = 0
+    let roots = outline(doc, result.index, 0, mut cursor)
+    let detail = roots[0].detail.clone().get()?
+    assert !detail.contains("\n") && !detail.contains("\r") && !detail.contains("\t")
+    assert detail.contains("name: str, excited: bool = False,") && detail.ends_with(") -> str")
+    assert roots[0].range.end == point(4, 15)
+    let list = suggestions(doc, result.index, source.len()).get()?
+    assert list.items[0].detail == .Some("def greet$detail:")
+}
+
+test "every diagnostic and its reverse-order opening bracket keeps the negotiated encoding" {
+    let source = ""
+    for _ in 0..128 { source.push("'🚀'") }
+    for _ in 0..64 { source.push("[") }
+    for _ in 0..64 { source.push(")") }
+    for encoding in ["utf-8", "utf-16", "utf-32"] {
+        let server = python_server()
+        let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
+        let _ = server.handle(init.replace("utf-16", encoding))?
+        let _ = server.handle(READY)?
+        let answer = server.handle(open_source(source))?
+        let issues = std.json.Cursor.new(answer[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+        assert issues.len() == 64
+        let units: u64 = if encoding == "utf-8" { 6 } else if encoding == "utf-16" { 4 } else { 3 }
+        for i in 0..64 {
+            let start = units * 128 + 64
+            assert issues[i].range == on_line(0, start + i, start + i + 1)
+            assert issues[i].related_information[0].location.range == on_line(0, start - i - 1, start - i)
+        }
+    }
+}

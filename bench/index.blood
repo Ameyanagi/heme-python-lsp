@@ -69,6 +69,32 @@ pub fn bench_index_multiline(mut b: std.perf.Bencher) -> u64 {
     measure_index(mut b, multiline_calls())
 }
 
+// The 64 diagnostics share one long UTF-16 line. With nested mismatches
+// the related opening brackets are in reverse order.
+priv fn measure_diagnostics(mut b: std.perf.Bencher, nested: bool) -> u64 {
+    let source = ""
+    for _ in 0..100000 { source.push("'🚀'") }
+    if nested { for _ in 0..64 { source.push("[") } }
+    for _ in 0..64 { source.push(")") }
+    b.set_bytes_per_iter(source.len())
+    let doc = heme.Document.new("untitled:diagnostics", "python", 1, move source, .Utf16)
+    let checksum: u64 = 0
+    while b.step() {
+        let result = analyze_source(doc.text())
+        let problems = diagnostic_items(doc, move result.problems)
+        checksum += problems.len() + problems[63].range.start.character
+    }
+    checksum
+}
+
+pub fn bench_unicode_diagnostics(mut b: std.perf.Bencher) -> u64 {
+    measure_diagnostics(mut b, false)
+}
+
+pub fn bench_unicode_related(mut b: std.perf.Bencher) -> u64 {
+    measure_diagnostics(mut b, true)
+}
+
 pub fn bench_complete_prefix(mut b: std.perf.Bencher) -> u64 {
     let source = sample_functions(500)
     let result = analyze_source(source)

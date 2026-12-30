@@ -1,0 +1,51 @@
+namespace pythonls
+
+// All source excerpts are plain text. Only the hover provider introduces
+// line breaks between signatures and documentation. Keep byte spans intact.
+priv fn describe(source: str, span: Span, limit: u64) -> str from {} {
+    let end = source.floor_char_boundary(std.num.min(span.end, span.start + limit))
+    let input = source[span.start..end]
+    let bytes: [u8] = input
+    for b in bytes {
+        // C2 and E2 can start C1 controls or Unicode line separators.
+        if b < 32 || b == 127 || b == 0xc2 || b == 0xe2 {
+            return single_line(input, limit, end < span.end)
+        }
+    }
+    let text = source[span.start..end].clone()
+    if end < span.end { text.push("…") }
+    text
+}
+
+priv fn single_line(input: str, limit: u64, clipped: bool) -> str from {} {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let space = false
+    let previous: std.text.Char = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let ch = std.text.decode_char(input, i)
+        let c = ch.c
+        if c == 9 || c == 10 || c == 13 || c == 0x2028 || c == 0x2029 || (space && c == 32) {
+            space = true
+            i += ch.len
+            continue
+        }
+        let escape = c < 32 || (c >= 0x7f && c <= 0x9f)
+        let gap = space && !out.is_empty() && previous != 32 && previous != '(' &&
+            previous != '[' && previous != '{' && c != ')' && c != ']' && c != '}'
+        let width: u64 = if escape { 4 } else { ch.len }
+        if out.len() + width + (if gap { 1u64 } else { 0u64 }) > limit { break }
+        if gap { out.push_byte(' ') }
+        if escape {
+            out.push_str("\\x")
+            out.push_hex(c.to_u64(), 2, .Lower)
+        } else {
+            let _ = out.push_scalar(c)
+        }
+        previous = c
+        space = false
+        i += ch.len
+    }
+    if clipped || i < input.len() { out.push_str("…") }
+    out.into_str_lossy()
+}

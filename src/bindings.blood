@@ -1,12 +1,24 @@
 namespace pythonls
 
+priv fn keyword(source: str, span: Span) -> bool {
+    match source[span.start..span.end] {
+        "and" | "as" | "async" | "await" | "else" | "False" | "for" | "from" | "if" | "in" |
+        "is" | "lambda" | "None" | "not" | "or" | "True" | "yield" => true,
+        _ => statement_keyword(source, span.start, span.end),
+    }
+}
+
 priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Token], i: u64, access: Access) {
     let token = tokens[i]
     let origin = Origin.Bare
     if i > 0 && spelling(source, tokens[i - 1]) == "." {
         // Do not infer types or follow a chain such as lib.C.method.
         if i < 2 || !(tokens[i - 2].kind is .Name) || (i >= 3 && spelling(source, tokens[i - 3]) == ".") { return }
-        origin = .Member { owner: tokens[i - 2].span, access }
+        let gap = source[tokens[i - 1].span.end..token.span.start]
+        if !gap.is_empty() && keyword(source, token.span) { return }
+        let next_line_call = access is .Read && !gap.is_empty() && i + 1 < tokens.len() &&
+            spelling(source, tokens[i + 1]) == "(" && !gap.contains("\\") && (gap.contains("\n") || gap.contains("\r"))
+        origin = .Member { owner: tokens[i - 2].span, access, next_line_call }
     }
     builder.candidates.push(Candidate { span: token.span, scope, origin })
     // A later name can be the next argument or a keyword such as "and".
@@ -16,7 +28,8 @@ priv fn record_name(mut builder: Builder, source: str, scope: u64, tokens: [Toke
          tokens[i + 2].span.start != tokens[i + 1].span.end) {
         let at = tokens[i + 1].span.end
         builder.candidates.push(Candidate {
-            span: Span { start: at, end: at }, scope, origin: .Member { owner: token.span, access: .Read }
+            span: Span { start: at, end: at }, scope
+            origin: .Member { owner: token.span, access: .Read, next_line_call: false }
         })
     }
 }
@@ -133,9 +146,28 @@ priv fn with_items(mut builder: Builder, source: str, scope: u64, tokens: [Token
     }
 }
 
+// "case" is a keyword only at the clause indentation of a match statement.
+// Track that indentation independently from the function/class scope stack.
+@derive(Copy)
+priv struct MatchSuite {
+    indent: u64
+    clause: u64 = 0
+}
+
+priv fn enter_match_line(mut suites: Vec<MatchSuite>, indent: u64) {
+    while !suites.is_empty() {
+        let last = suites.len() - 1
+        if indent > suites[last].indent {
+            if suites[last].clause == 0 { suites[last].clause = indent }
+            break
+        }
+        let _ = suites.try_pop()
+    }
+}
+
 // A control-flow header and its optional inline suite share a lexical scope
 // but have separate binding rules. Never treat "else:" as a type annotation.
-priv fn suite_start(mut builder: Builder, source: str, scope: u64, tokens: [Token]) -> u64 {
+priv fn suite_start(mut builder: Builder, source: str, scope: u64, indent: u64, tokens: [Token]) -> u64 {
     if tokens.is_empty() { return 0 }
     let keyword: u64 = if spelling(source, tokens[0]) == "async" { 1 } else { 0 }
     if keyword >= tokens.len() { return 0 }
@@ -143,13 +175,23 @@ priv fn suite_start(mut builder: Builder, source: str, scope: u64, tokens: [Toke
     match head {
         "if" | "elif" | "else" | "while" | "for" | "with" | "try" | "except" | "finally" => (),
         "match" | "case" => {
-            if tokens.len() < 3 || spelling(source, tokens[1]) == ":" { return 0 }
+            if keyword != 0 || tokens.len() < 3 { return 0 }
+            let second = spelling(source, tokens[1])
+            if second == ":" || second == "." { return 0 }
+            if head == "case" && (builder.matches.is_empty() ||
+                builder.matches[builder.matches.len() - 1].clause != indent) { return 0 }
         },
         _ => return 0,
     }
     let begin = keyword + 1
     let colon = separator(source, tokens, begin, 0, ":")
     if colon == tokens.len() { return 0 }
+    if head == "match" {
+        // A match suite must begin on a new line. "match[0]: T = ..." is
+        // an annotated assignment even though match is also a soft keyword.
+        if colon + 1 != tokens.len() { return 0 }
+        builder.matches.push(MatchSuite { indent })
+    }
     if head == "with" {
         with_items(mut builder, source, scope, tokens[begin..colon])
     } else if head == "for" {
@@ -162,8 +204,8 @@ priv fn suite_start(mut builder: Builder, source: str, scope: u64, tokens: [Toke
     colon + 1
 }
 
-priv fn analyze_body(mut builder: Builder, source: str, scope: u64, tokens: [Token]) {
-    let start = suite_start(mut builder, source, scope, tokens)
+priv fn analyze_body(mut builder: Builder, source: str, scope: u64, indent: u64, tokens: [Token]) {
+    let start = suite_start(mut builder, source, scope, indent, tokens)
     for i in start..tokens.len() {
         if tokens[i].depth == 0 && spelling(source, tokens[i]) == ";" {
             simple_statement(mut builder, source, scope, tokens[start..i])
