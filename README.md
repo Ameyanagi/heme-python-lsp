@@ -82,6 +82,8 @@ scripts/build.sh
 Configure your editor's Python LSP client to start the resulting
 `$PWD/heme-python-lsp` with no arguments over stdio. The standalone build
 only needs Blood, Clang and Git. The executable reserves stdout for LSP.
+Send the exact language ID `python` in `textDocument/didOpen`. Heme accepts
+untitled Python drafts and ignores other language IDs even for `.py` paths.
 
 ## Coverage
 

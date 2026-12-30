@@ -133,6 +133,7 @@ priv fn references(mut state: Python, ctx: heme.Context, pos: heme.Position, inc
 priv fn python_server() -> heme.Server<Python> {
     let handlers = heme.Handlers<Python> {
         server_info: .Some(heme.ServerInfo { name: "Heme Python" })
+        language_ids: ["python"]
         analyze: .Some(analyze)
         removed: .Some(removed)
         hover: .Some(hover)
