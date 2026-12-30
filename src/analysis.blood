@@ -84,12 +84,23 @@ priv struct Tail {
     new_start: u64
 }
 
+// The first eighth of a large scan estimates each table's density.
+// Limit the guess to 4,096 rows even if the prefix is very dense.
+priv fn reserve_rows<T: std.Storable>(mut rows: Vec<T>, parts: u64) {
+    if rows.len() < 2 { return }
+    let target = std.num.min(4096u64, (rows.len() + 1) * parts)
+    if target > rows.cap() { rows.reserve(target - rows.len()) }
+}
+
 priv fn scan_region(source: str, start: u64, prior_tokens: u64, tail: Tail) -> Option<Region> {
     let builder = Builder {}
     let scan = Scanner { at: start }
     let stmt = Statement {}
     let boundaries: Vec<Boundary> = [boundary(builder, scan)]
     let body_lines: Vec<BodyLine> = []
+    // Measure the changed portion only. A small edit near the beginning of
+    // a large file must not reserve tables for the untouched suffix.
+    let sample = start + std.num.max(4096u64, (tail.new_start - start) / 8)
     let skipped: u64 = 0
     while scan.at < source.len() {
         let split = can_split(builder, scan)
@@ -108,6 +119,15 @@ priv fn scan_region(source: str, start: u64, prior_tokens: u64, tail: Tail) -> O
         // covers at least 16 tokens unless an edit has split an existing run.
         if split && stmt.indent == 0 && before.tokens - boundaries[boundaries.len() - 1].tokens >= 16 {
             boundaries.push(before)
+        }
+        if before.at < sample && scan.at >= sample && scan.at < tail.new_start {
+            let parts = 1 + (tail.new_start - start - 1) / (scan.at - start)
+            reserve_rows(mut builder.definitions, parts)
+            reserve_rows(mut builder.scopes, parts)
+            reserve_rows(mut builder.candidates, parts)
+            reserve_rows(mut builder.module, parts)
+            reserve_rows(mut boundaries, parts)
+            reserve_rows(mut body_lines, parts)
         }
         let missing = builder.waiting && stmt.indent <= builder.scopes[builder.current].indent
         analyze_statement(mut builder, source, stmt, mut scan)
@@ -137,6 +157,10 @@ priv fn limited_analysis() -> Analysis {
 // shadowing do not depend on when the editor requests navigation.
 priv fn resolve_sites(builder: Builder, source: str, start: u64, end: u64, move hits: Vec<Hit> = []) -> Vec<Hit> {
     hits.clear()
+    // Every declaration contributes a hit, even when all uses are ambiguous.
+    if start == 0 && end == builder.candidates.len() && builder.definitions.len() > 1 {
+        hits.reserve(builder.definitions.len())
+    }
     for candidate in builder.candidates[start..end] {
         if resolve(builder, source, candidate) is .Some(id) {
             hits.push(Hit { span: candidate.span, id })
