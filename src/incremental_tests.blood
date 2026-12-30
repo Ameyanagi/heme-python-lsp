@@ -242,3 +242,22 @@ test "incremental changes to complete suites keep binding and group IDs current"
         previous = move doc
     }
 }
+
+test "incremental signature edits shift retained references without changing module bindings" {
+    let prefix = "target(1)\n"
+    prefix.push(helpers("left", 8))
+    let suffix = helpers("right", 16)
+    suffix.push("def caller():\n    return target(1)\n# next\ntarget(2)\n")
+    let previous = indexed_doc("${prefix}def target(x): return x\n$suffix")
+    let analysis = analyze_source(previous.text())
+    for head in ["def target(x: int) -> int", "def target(x, y='🔬')", "def target(x)"] {
+        let doc = indexed_doc("$prefix$head: return x\n$suffix")
+        analysis = reindex(previous, doc, move analysis)
+        assert analysis.scanned > 0 && analysis.scanned < 100
+        assert_rebuilt(doc, analysis)
+        let last = analysis.index.hits[analysis.index.hits.len() - 1]
+        assert last.id == analysis.index.hits[0].id
+        assert last.span.start == doc.text().len() - "target(2)\n".len()
+        previous = move doc
+    }
+}
