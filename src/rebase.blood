@@ -8,11 +8,11 @@ priv fn moved_span(span: Span, old: Boundary, next: Boundary) -> Span {
 }
 
 priv fn moved_scope(id: u64, old: Boundary, next: Boundary) -> u64 {
-    if id == 0 { 0 } else { id - old.scopes + next.scopes }
+    if id == 0 || old.scopes == next.scopes { id } else { id - old.scopes + next.scopes }
 }
 
 priv fn moved_definition(id: u64, old: Boundary, next: Boundary) -> u64 {
-    id - old.definitions + next.definitions
+    if old.definitions == next.definitions { id } else { id - old.definitions + next.definitions }
 }
 
 priv fn rebase_scope(mut scope: Scope, old: Boundary, next: Boundary) {
@@ -53,6 +53,14 @@ priv fn rebase_candidate(mut site: Candidate, old: Boundary, next: Boundary) {
 
 priv fn rebase(mut part: Region, first: u64, next: Boundary) {
     let old = part.boundaries[first]
+    rebase_from(mut part, first, old, next)
+}
+
+priv fn body_line_start(lines: [BodyLine], at: u64) -> u64 {
+    std.slice.partition_point(lines, |line| { line.at < at })
+}
+
+priv fn rebase_from(mut part: Region, first: u64, old: Boundary, next: Boundary) {
     if old == next { return }
     let moved_ids = old.definitions != next.definitions || old.scopes != next.scopes
     if moved_ids {
@@ -61,6 +69,11 @@ priv fn rebase(mut part: Region, first: u64, next: Boundary) {
         }
     }
     if moved_ids || old.at != next.at {
+        let start = body_line_start(part.body_lines, old.at)
+        for i in start..part.body_lines.len() {
+            let line = part.body_lines[i]
+            part.body_lines[i] = BodyLine { at: line.at - old.at + next.at, scope: moved_scope(line.scope, old, next) }
+        }
         for i in old.definitions..part.builder.definitions.len() {
             rebase_definition(mut part.builder.definitions[i], old, next)
         }

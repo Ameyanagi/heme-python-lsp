@@ -62,18 +62,21 @@ priv fn rebuild_module(mut builder: Builder, source: str) {
 }
 
 priv fn update_hits(mut hits: Vec<Hit>, builder: Builder, source: str,
-    start: Boundary, end: Boundary, after: Boundary) {
-    let first = std.slice.partition_point(hits, |hit| { hit.span.start < start.at })
+    begin: u64, first_site: u64, end: Boundary, after: Boundary) {
+    let first = std.slice.partition_point(hits, |hit| { hit.span.start < begin })
     let last = std.slice.partition_point(hits, |hit| { hit.span.start < end.at })
     if end.at != after.at {
         for i in last..hits.len() { hits[i].span = moved_span(hits[i].span, end, after) }
     }
-    splice(mut hits, first, last, resolve_sites(builder, source, start.sites, after.sites))
+    splice(mut hits, first, last, resolve_sites(builder, source, first_site, after.sites))
 }
 
 priv fn merge_region(mut saved: Region, move patch: Region, first: u64, last: u64,
     start: Boundary, end: Boundary, after: Boundary) {
+    let first_line = body_line_start(saved.body_lines, start.at)
+    let last_line = body_line_start(saved.body_lines, end.at)
     rebase(mut saved, last, after)
+    splice(mut saved.body_lines, first_line, last_line, move patch.body_lines)
     // Drop the temporary module namespace. The retained one is either still
     // valid or will be reconstructed from the merged sequence of writes.
     patch.builder.scopes.drop_front(1)
@@ -84,6 +87,16 @@ priv fn merge_region(mut saved: Region, move patch: Region, first: u64, last: u6
     splice(mut saved.problems, start.problems, end.problems, move patch.problems)
     if saved.problems.len() > MAX_PROBLEMS { saved.problems.truncate(MAX_PROBLEMS) }
     splice(mut saved.boundaries, first, last + 1, move patch.boundaries)
+}
+
+priv fn saved_region(move old: Analysis) -> Region {
+    Region {
+        builder: Builder {
+            definitions: move old.index.definitions, candidates: move old.index.candidates
+            scopes: move old.index.scopes, module: move old.module
+        }
+        problems: move old.problems, boundaries: move old.boundaries, body_lines: move old.body_lines
+    }
 }
 
 priv fn reindex(previous: heme.Document, doc: heme.Document, move old: Analysis) -> Analysis {
@@ -98,6 +111,9 @@ priv fn reindex(previous: heme.Document, doc: heme.Document, move old: Analysis)
     let begin = previous.line_start(change.start) ?? previous.text().len()
     let old_start = previous.line_start(change.previous_end) ?? previous.text().len()
     let new_start = doc.line_start(change.end) ?? source.len()
+    if body_change(previous.text(), source, old, begin, old_start, new_start) is .Some(edit) {
+        return apply_body(source, move old, move edit)
+    }
     let eof = old.boundaries.len() - 1
     // A checkpoint can start with blank or comment lines. Back up one
     // checkpoint so a newly indented first token can join the preceding suite.
@@ -121,17 +137,11 @@ priv fn reindex(previous: heme.Document, doc: heme.Document, move old: Analysis)
     rebase(mut patch, 0, start)
     let after = patch.boundaries[patch.boundaries.len() - 1]
     let stable = same_exports(previous.text(), source, old, patch, start, end, after)
-    let saved = Region {
-        builder: Builder {
-            definitions: move old.index.definitions, candidates: move old.index.candidates
-            scopes: move old.index.scopes, module: move old.module
-        }
-        problems: move old.problems, boundaries: move old.boundaries
-    }
+    let hits = std.mem.take(mut old.index.hits)
+    let saved = saved_region(move old)
     merge_region(mut saved, move patch, first, last, start, end, after)
-    let hits = move old.index.hits
     if stable {
-        update_hits(mut hits, saved.builder, source, start, end, after)
+        update_hits(mut hits, saved.builder, source, start.at, start.sites, end, after)
     } else {
         rebuild_module(mut saved.builder, source)
         hits = resolve_sites(saved.builder, source, 0, saved.builder.candidates.len(), move hits)

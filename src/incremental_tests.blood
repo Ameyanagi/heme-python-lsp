@@ -15,10 +15,11 @@ priv fn helpers(prefix: str, count: u64) -> str {
 // Include unresolved candidates, map insertion order and every local binding.
 // A stale entry can affect completion or a later edit even when all current
 // definitions and diagnostics look correct.
-priv fn agrees_with_rebuild(doc: heme.Document, cached: Analysis) needs { std.r#test.Asserts } {
+priv fn assert_rebuilt(doc: heme.Document, cached: Analysis) needs { std.r#test.Asserts } {
     let clean = analyze_source(doc.text())
     assert cached.problems == clean.problems
     assert cached.module == clean.module
+    assert cached.body_lines == clean.body_lines
     assert cached.index.definitions == clean.index.definitions
     assert cached.index.candidates == clean.index.candidates
     assert cached.index.hits == clean.index.hits
@@ -44,13 +45,13 @@ priv fn agrees_with_rebuild(doc: heme.Document, cached: Analysis) needs { std.r#
     }
 }
 
-priv fn exercise_changes(prefix: str, changes: [str], suffix: str) needs { std.r#test.Asserts } {
+priv fn check_changes(prefix: str, changes: [str], suffix: str) needs { std.r#test.Asserts } {
     let previous = indexed_doc("$prefix$suffix")
     let analysis = analyze_source(previous.text())
     for middle in changes {
         let doc = indexed_doc("$prefix$middle$suffix")
         analysis = reindex(previous, doc, move analysis)
-        agrees_with_rebuild(doc, analysis)
+        assert_rebuilt(doc, analysis)
         previous = move doc
     }
 }
@@ -65,13 +66,13 @@ test "incremental edits reuse unaffected functions and identical snapshots" {
     let updated = reindex(previous, edited, move analysis)
     assert updated.scanned > 0 && updated.scanned < 100
     assert updated.problems.len() == 1
-    agrees_with_rebuild(edited, updated)
+    assert_rebuilt(edited, updated)
     let unchanged = reindex(edited, edited, move updated)
     assert unchanged.scanned == 0
-    agrees_with_rebuild(edited, unchanged)
+    assert_rebuilt(edited, unchanged)
     let repaired = reindex(edited, previous, move unchanged)
     assert repaired.scanned > 0 && repaired.scanned < 100
-    agrees_with_rebuild(previous, repaired)
+    assert_rebuilt(previous, repaired)
 }
 
 test "incremental module writes invalidate distant uses and keep forward references ordered" {
@@ -79,7 +80,7 @@ test "incremental module writes invalidate distant uses and keep forward referen
     prefix.push(helpers("prior", 6))
     let suffix = helpers("later", 6)
     suffix.push("def calculate(x): return 1\ncalculate(2)\nC.read()\n")
-    exercise_changes(prefix, [
+    check_changes(prefix, [
         "def calculate(x): return x\n", "import package as calculate\n", "calculate = 1\n",
         "def instead(): pass\n", "type calculate[T] = list[T]\n", "if (calculate := 3): pass\n",
         "class C:\n    def read(self): return calculate(2)\n", "class C:\n    def read(self): pass\n    read = 0\n",
@@ -112,7 +113,7 @@ Box.value
 Box.
 size(1)
 "####
-    exercise_changes(helpers("prefix", 5), [
+    check_changes(helpers("prefix", 5), [
         "def primary(x): return x\n", "tmp = [k for k in items]\n", "class 新:\n    def a(self): pass\n",
         "def f[T](x: T):\n    def g(): pass\n    return g()\n", "# 🔬\r", "size = 1\n", "",
         "def size(): pass\n", "@overload\ndef size(x: float) -> int: ...\n", "",
@@ -122,7 +123,7 @@ size(1)
 test "incremental recovery respects string lookahead, continuations and indentation changes" {
     let suffix = helpers("suffix", 8)
     suffix.push("def last(): pass\nlast()\n")
-    exercise_changes(helpers("before", 5), [
+    check_changes(helpers("before", 5), [
         "def outer():\n    pass\n", "def outer():\n", "def outer():\n    'doc'\n    ",
         "value = '''\n", "value = '''\nclass Hidden: pass\n'''\n", "value = (\n", "value = 1 \\\n",
         "f'{broken\n@overload\n", "@overload\n", "f'{\n", "f'{a\n@matrix\nvalue = 1\n",
@@ -154,7 +155,7 @@ test "incremental edit streams match a clean index at every revision" (seed: u64
         next.push(text[end..])
         let doc = indexed_doc(move next)
         analysis = reindex(previous, doc, move analysis)
-        agrees_with_rebuild(doc, analysis)
+        assert_rebuilt(doc, analysis)
         previous = move doc
     }
 }
@@ -167,10 +168,10 @@ test "incremental edits honor the diagnostic cap and recover from a limited snap
     let damaged = indexed_doc("${prefix})\n)\n$tail")
     let capped = reindex(ok, damaged, analyze_source(ok.text()))
     assert capped.problems.len() == 64
-    agrees_with_rebuild(damaged, capped)
+    assert_rebuilt(damaged, capped)
     let recovered = reindex(damaged, ok, move capped)
     assert recovered.problems.len() == 63
-    agrees_with_rebuild(ok, recovered)
+    assert_rebuilt(ok, recovered)
     let source = prefix.clone()
     for i in 0..65 {
         for _ in 0..i { source.push(" ") }
@@ -182,7 +183,7 @@ test "incremental edits honor the diagnostic cap and recover from a limited snap
     assert limited.problems.len() == 1 && limited.problems[0].code == "analysis-limit"
     assert limited.index.hits.is_empty() && limited.boundaries.is_empty()
     let repaired = reindex(deep, ok, move limited)
-    agrees_with_rebuild(ok, repaired)
+    assert_rebuilt(ok, repaired)
 }
 
 test "incremental module replay honors previously shadowed overloads and contiguous stubs" {
@@ -192,7 +193,7 @@ test "incremental module replay honors previously shadowed overloads and contigu
     suffix.push("@overload\ndef f(x: int): ...\n@overload\ndef f(x: str): ...\ndef f(x): return x\nf(0)\n")
     suffix.push("@overload\ndef g(x): ...\npass\ndef g(y): return f(y)\n")
     suffix.push("@overload\ndef h(x): ...\n@staticmethod\ndef h(x): return f(x)\n")
-    exercise_changes(prefix, [
+    check_changes(prefix, [
         "def f(): pass\n", "class f: pass\n", "import pkg as f\n", "x, f = 1, None\n", "def g(): pass\n",
         "def h(): pass\n", "f: int = 0\n", "def unrelated(): return h(2)\n", "", "match x:\n    case [f]: pass\n",
     ], suffix)
@@ -203,7 +204,7 @@ test "incremental lookahead reconsiders a broken formatted field when a later de
     prefix.push("text = f'{value\n")
     for _ in 0..20 { prefix.push("@matrix\n") }
     let suffix = helpers("post", 4)
-    exercise_changes(prefix, ["def f(): pass\n", "}'\n", "name = 1\n", "# note\n}'\r\n", "return 0\n"], suffix)
+    check_changes(prefix, ["def f(): pass\n", "}'\n", "name = 1\n", "# note\n}'\r\n", "return 0\n"], suffix)
 }
 
 test "incremental joins keep a new indent attached to its suite across leading blank lines" {
@@ -211,7 +212,7 @@ test "incremental joins keep a new indent attached to its suite across leading b
     source.push("class Parent:\n    def f(self): pass\n")
     let suffix = "\n# trivia\r\n\ndef next(): pass\n"
     suffix.push(helpers("later", 5))
-    exercise_changes(source, [
+    check_changes(source, [
         "\n# trivia\n    def g(self): pass\n", "\n    def f(self): return self.g()\n",
         "\r\n    @property\n    def g(self): return self.f()\n", "\n", "\r", "", "\tpass",
     ], suffix)
@@ -237,7 +238,7 @@ test "incremental changes to complete suites keep binding and group IDs current"
         lines[t.pick(lines.len())] = forms[t.pick(forms.len())].clone()
         let doc = indexed_doc(std.text.join(lines, ""))
         analysis = reindex(previous, doc, move analysis)
-        agrees_with_rebuild(doc, analysis)
+        assert_rebuilt(doc, analysis)
         previous = move doc
     }
 }

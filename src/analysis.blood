@@ -27,10 +27,27 @@ priv struct Boundary {
     problems: u64
 }
 
+// A rescan within a named suite can use the existing scope if the
+// statement has no effect on the surrounding syntax or binding order.
+@derive(Copy, Eq)
+priv struct BodyLine {
+    at: u64
+    scope: u64
+}
+
+priv fn ordinary_statement(source: str, stmt: Statement) -> bool {
+    if stmt.tokens.is_empty() || stmt.tokens[0].kind is .String { return false }
+    match spelling(source, stmt.tokens[0]) {
+        "def" | "class" | "async" | "@" | "match" | "case" => false,
+        _ => true,
+    }
+}
+
 priv struct Analysis {
     index: Index
     problems: Vec<Problem>
     boundaries: Vec<Boundary> = []
+    body_lines: Vec<BodyLine> = []
     module: Vec<ModuleBinding> = []
     scanned: u64 = 0
 }
@@ -39,6 +56,7 @@ priv struct Region {
     builder: Builder
     problems: Vec<Problem>
     boundaries: Vec<Boundary>
+    body_lines: Vec<BodyLine>
     // Number of potential joins consumed before the scan met an old boundary.
     skipped: u64 = 0
 }
@@ -71,6 +89,7 @@ priv fn scan_region(source: str, start: u64, prior_tokens: u64, tail: Tail) -> O
     let scan = Scanner { at: start }
     let stmt = Statement {}
     let boundaries: Vec<Boundary> = [boundary(builder, scan)]
+    let body_lines: Vec<BodyLine> = []
     let skipped: u64 = 0
     while scan.at < source.len() {
         let split = can_split(builder, scan)
@@ -90,14 +109,19 @@ priv fn scan_region(source: str, start: u64, prior_tokens: u64, tail: Tail) -> O
         if split && stmt.indent == 0 && before.tokens - boundaries[boundaries.len() - 1].tokens >= 16 {
             boundaries.push(before)
         }
+        let missing = builder.waiting && stmt.indent <= builder.scopes[builder.current].indent
         analyze_statement(mut builder, source, stmt, mut scan)
         if scan.limited || builder.limited { return .None }
+        if builder.current != 0 && !missing && !scan.looked_ahead &&
+            builder.scopes.len() == before.scopes && ordinary_statement(source, stmt) {
+            body_lines.push(BodyLine { at: before.at, scope: builder.current })
+        }
     }
     if scan.at == source.len() { skipped = tail.boundaries.len() }
     if builder.waiting { missing_body(builder, mut scan.problems) }
     close_scopes(mut builder, 0)
     boundaries.push(boundary(builder, scan))
-    .Some(Region { builder, problems: move scan.problems, boundaries, skipped })
+    .Some(Region { builder, problems: move scan.problems, boundaries, body_lines, skipped })
 }
 
 priv fn limited_analysis() -> Analysis {
@@ -131,7 +155,7 @@ priv fn finish_analysis(move part: Region, move hits: Vec<Hit>, scanned: u64) ->
     }
     Analysis {
         index, problems: move part.problems, module: move builder.module
-        boundaries: move part.boundaries, scanned
+        boundaries: move part.boundaries, body_lines: move part.body_lines, scanned
     }
 }
 

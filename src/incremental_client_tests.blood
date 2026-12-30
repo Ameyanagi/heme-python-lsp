@@ -90,3 +90,33 @@ test "incremental cached diagnostics survive an identical full sync and invalida
     assert client.definition(uri, point(1, 2))?.is_some()
     client.shutdown()?
 }
+
+test "incremental method edits keep receiver completion and diagnostics in every encoding" {
+    let uri = "file:///box.py"
+    let header = "class Box:\r\n    def read(self, v):\r\n        return v\r\n    def show(self, v):\r\n"
+    let line = "        label = '🚀'; return self."
+    let tail = "\r\n    def later(self):\r\n        return self.read(3)\r\n"
+    for enc in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        let live = heme.TestClient.with_options(python_server(), heme.TestOptions { encoding: enc })?
+        let current = "read(v)"
+        live.open(uri, "python", "$header$line$current$tail")?
+        let offset = enc.units(line)
+        for next in ["read(v]", "", "rea", "later()", "read(v)"] {
+            let range = on_line(4, offset, offset + enc.units(current))
+            live.change(uri, move [heme.TextEdit { range, new_text: next.clone() }])?
+            let .Some(saved) = live.state().indexes.get_view(uri) else { assert false; return }
+            assert saved.analysis.scanned > 0 && saved.analysis.scanned <= 24
+            let fresh = heme.TestClient.with_options(python_server(), heme.TestOptions { encoding: enc })?
+            fresh.open(uri, "python", "$header$line$next$tail")?
+            let caret = point(4, offset + std.num.min(2u64, enc.units(next)))
+            assert answers(mut live, uri, caret)? == answers(mut fresh, uri, caret)?
+            if next == "" {
+                let list = live.completion(uri, caret)?.get()?
+                assert list.items.len() == 3
+            }
+            fresh.shutdown()?
+            current = next.clone()
+        }
+        live.shutdown()?
+    }
+}

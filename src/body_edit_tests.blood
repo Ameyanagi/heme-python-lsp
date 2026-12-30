@@ -1,0 +1,92 @@
+namespace pythonls
+
+test "incremental edits inside a large class rescan just one logical statement" {
+    let prefix = "def convert(v): return v\nclass Many[T]:\n"
+    let suffix = ""
+    for i in 0..100 {
+        prefix.push("    def get_$i(self):\n        return convert($i)\n")
+        suffix.push("    def later_$i(self):\n        return self.get_$i()\n")
+    }
+    prefix.push("    def method[U](self, v: U):\n        # keep this comment\n")
+    suffix.push("Many.later_50()\nflag = Many.get_1()\n]")
+    let previous = indexed_doc("${prefix}        return convert(v)\n$suffix")
+    let analysis = analyze_source(previous.text())
+    assert analysis.scanned > 2000
+    for body in ["return convert(v]", "return self.get_1()   # 🚀", "return self.", "pass", "return convert(v)"] {
+        let doc = indexed_doc("${prefix}        $body\n$suffix")
+        analysis = reindex(previous, doc, move analysis)
+        assert analysis.scanned > 0 && analysis.scanned <= 12
+        assert_rebuilt(doc, analysis)
+        previous = move doc
+    }
+}
+
+test "incremental updates move enclosing ranges, property groups and empty completion sites" {
+    let prefix = "class Box[T]:\n    @property\n    def item(self):\n"
+    let changes = [
+        "        return self.", "        return self.value", "        return self.value    ",
+        "        return self.value(]", "        return self.value() # note", "        return self.",
+        "        return (\n            self.item\n        )", "        return self.item",
+        "        self.item = self.item", "        del self.item", "        return self.",
+    ]
+    check_changes(prefix, changes, "")
+    check_changes(prefix, changes,
+        "\n    @item.setter\n    def item(self, v): self.value = v\n    def show(self):\n        return self.item\nBox.item\n")
+}
+
+test "incremental edits fall back for changed local bindings, summaries and suites" {
+    let prefix = "def read(): pass\ndef use():\n    read()\n"
+    check_changes(prefix, [
+        "    return read()\n", "    read = 1\n", "    read = read()\n", "    read = other()\n",
+        "    other = read()\n", "    return read()\n", "    return lambda: read()\n",
+        "    return [read() for read in rows]\n", "    return read(\n", "    return \\\n",
+        "    def read(): pass\n", "    pass\n", "read = 1\n", "    import z as read\n",
+        "    match obj:\n", "    case read: pass\n", "    return read()\n",
+    ], "    read()\nread()\n")
+    check_changes("class Outer:\n    def inner():\n", [
+        "        pass\n", "        'new summary'\n", "        return 1\n", "    pass\n",
+        "        return 2\n", "        # comment\n        pass\n", "        return 0\n",
+    ], "    def sibling(): pass\n")
+}
+
+@tag("property")
+test "incremental statement updates preserve suite state during repeated replacements" (seed: u64, mut t: std.Tape) {
+    let lines = [
+        "return self.value", "return self.", "return self.value()", "self.value = call(v)", "del self.value",
+        "return call(v]", "return call(v)", "return call(\n            v)", "return (call(v)", "return self.\\\n",
+        "pass", "return x", "return lambda: call()", "call = 1", "call = self.value", "x = call(v)",
+        "x = 2", "x = 3; y = call()", "y = 3; x = call()", "x = y = 1", "import data as call",
+        "'''summary'''", "return '🔬'", "return (v := self.value)", "def call(): pass", "@property",
+        "def nested():", "def nested(): return call()", "class Inner: pass", "# short", "",
+        "return f'{a", "match obj:", "case v: pass", "return [v for v in self.value]", "return 中文",
+    ]
+    let rows = Vec.filled<str>(9, "        return call(v)\n")
+    let prefix = "def call(v): return v\nclass C[T]:\n    @property\n    def value(self):\n"
+    let tail = "    @value.setter\n    def value(self, v): pass\n    def test(self):\n        return self.value\nC.value\n"
+    let previous = indexed_doc("$prefix${std.text.join(rows, "")}$tail")
+    let analysis = analyze_source(previous.text())
+    for _ in 0..12 {
+        let indent = if t.pick(10) > 0 { "        " } else { "    " }
+        rows[t.pick(rows.len())] = "$indent${lines[t.pick(lines.len())]}\n"
+        let doc = indexed_doc("$prefix${std.text.join(rows, "")}$tail")
+        analysis = reindex(previous, doc, move analysis)
+        assert_rebuilt(doc, analysis)
+        previous = move doc
+    }
+}
+
+test "incremental updates resume after the shared tail of a continued statement" {
+    let prefix = "def display(v):\n    return (\n"
+    let suffix = "    )\n"
+    for _ in 0..128 { suffix.push("    display(1)\n") }
+    let previous = indexed_doc("${prefix}        display(v)\n$suffix")
+    let analysis = analyze_source(previous.text())
+    for row in ["        display(0)\n", "        # comment\n        display(0)\n",
+        "        display(0)\n", "        display(v)\n", "        other(v)\n"] {
+        let doc = indexed_doc("$prefix$row$suffix")
+        analysis = reindex(previous, doc, move analysis)
+        assert analysis.scanned > 0 && analysis.scanned <= 16
+        assert_rebuilt(doc, analysis)
+        previous = move doc
+    }
+}

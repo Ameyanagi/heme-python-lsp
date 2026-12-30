@@ -1,0 +1,108 @@
+namespace pythonls
+
+// Analyze one logical statement in a scratch namespace. All its writes must
+// be ordinary local bindings. Lambdas, comprehensions and type parameters
+// open new scopes, so leave them to the suite scanner.
+priv struct BodyScan {
+    builder: Builder
+    count: u64
+    end: u64
+    indent: u64
+    last: u64
+    problems: Vec<Problem>
+}
+
+priv fn scan_body(source: str, at: u64, through: u64) -> Option<BodyScan> {
+    let scan = Scanner { at }
+    let stmt = Statement {}
+    scan_statement(source, mut scan, mut stmt)
+    if scan.limited || scan.looked_ahead || scan.at < through || !ordinary_statement(source, stmt) { return .None }
+    let builder = Builder {}
+    analyze_body(mut builder, source, 0, stmt.indent, stmt.tokens)
+    if builder.limited || builder.scopes.len() != 1 { return .None }
+    .Some(BodyScan {
+        builder, count: scan.count, end: scan.at, indent: stmt.indent
+        last: stmt.tokens[stmt.tokens.len() - 1].span.end, problems: move scan.problems
+    })
+}
+
+priv struct BodyEdit {
+    line: BodyLine
+    before: BodyScan
+    after: BodyScan
+    first_problem: u64
+    last_site: u64
+}
+
+priv fn body_change(previous: str, source: str, old: Analysis, begin: u64, old_end: u64, new_end: u64) -> Option<BodyEdit> {
+    let past = std.slice.partition_point(old.body_lines, |line| { line.at <= begin })
+    if past == 0 { return .None }
+    let line = old.body_lines[past - 1]
+    let before = scan_body(previous, line.at, old_end)?
+    let after = scan_body(source, line.at, new_end)?
+    // The changed lines may end in the middle of a continued expression.
+    // Both scans must resume at the same point in the unchanged suffix.
+    if before.end - old_end != after.end - new_end { return .None }
+    // Local writes have binding Other, including duplicate writes. Changing
+    // the set or order could affect a lookup before the cursor or completion.
+    if before.indent != after.indent ||
+        !std.slice.eq(before.builder.scopes[0].names.keys_view(), after.builder.scopes[0].names.keys_view()) {
+        return .None
+    }
+    let first_problem = std.slice.partition_point(old.problems, |p| { p.span.start < line.at })
+    let last_problem = first_problem + before.problems.len()
+    if last_problem > old.problems.len() ||
+        !std.slice.eq(old.problems[first_problem..last_problem], before.problems) { return .None }
+    // A dangling member such as "self." owns an empty site at EOF.
+    let last_site = if before.end == previous.len() { old.index.candidates.len() }
+        else { std.slice.partition_point(old.index.candidates, |site| { site.span.start < before.end }) }
+    .Some(BodyEdit { line, before, after, first_problem, last_site })
+}
+
+// Signatures before the edited statement stay fixed, but every enclosing
+// definition ends either on its last token or somewhere in the moved tail.
+priv fn adjust_owners(mut builder: Builder, edit: BodyEdit) {
+    let scope = edit.line.scope
+    while scope != 0 {
+        let owner = builder.scopes[scope].owner
+        let end = builder.definitions[owner].end
+        if end == edit.before.last { builder.definitions[owner].end = edit.after.last }
+        else if end >= edit.before.end { builder.definitions[owner].end = end - edit.before.end + edit.after.end }
+        scope = suite_parent(builder.scopes, scope)
+    }
+}
+
+priv fn apply_body(source: str, move old: Analysis, move edit: BodyEdit) -> Analysis {
+    let total = old.boundaries[old.boundaries.len() - 1].tokens
+    if total - edit.before.count + edit.after.count > MAX_TOKENS { return limited_analysis() }
+    let site = std.slice.partition_point(old.index.candidates, |c| { c.span.start < edit.line.at })
+    let first = std.slice.partition_point(old.boundaries, |b| { b.at < edit.before.end })
+    let defs = std.slice.partition_point(old.index.definitions, |d| { d.signature.start < edit.before.end })
+    let bindings = std.slice.partition_point(old.module, |entry| {
+        match entry {
+            .Declaration { id, .. } => id < defs,
+            .Target(name) => name.start < edit.before.end,
+        }
+    })
+    // Only differences between these two sets of counts matter. Token
+    // counts are relative to the start of this statement in both versions.
+    let end = Boundary {
+        at: edit.before.end, tokens: edit.before.count, definitions: defs, scopes: 1
+        sites: edit.last_site, bindings, problems: edit.first_problem + edit.before.problems.len()
+    }
+    let after = end
+    after.at = edit.after.end
+    after.tokens = edit.after.count
+    after.sites = site + edit.after.builder.candidates.len()
+    after.problems = edit.first_problem + edit.after.problems.len()
+    let hits = std.mem.take(mut old.index.hits)
+    let saved = saved_region(move old)
+    adjust_owners(mut saved.builder, edit)
+    rebase_from(mut saved, first, end, after)
+    for candidate in mut edit.after.builder.candidates { candidate.scope = edit.line.scope }
+    splice(mut saved.builder.candidates, site, end.sites, move edit.after.builder.candidates)
+    splice(mut saved.problems, edit.first_problem, end.problems, move edit.after.problems)
+    if saved.problems.len() > MAX_PROBLEMS { saved.problems.truncate(MAX_PROBLEMS) }
+    update_hits(mut hits, saved.builder, source, edit.line.at, site, end, after)
+    finish_analysis(move saved, move hits, end.tokens + after.tokens)
+}

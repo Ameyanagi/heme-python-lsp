@@ -19,14 +19,14 @@ priv fn measure_edits(mut b: std.perf.Bencher, move before: str, move after: str
     checksum
 }
 
-priv fn edit_body(mut b: std.perf.Bencher, incremental: bool) -> u64 {
+priv fn edit_annotation(mut b: std.perf.Bencher, incremental: bool) -> u64 {
     let before = sample_functions(500)
     let after = before.replace("def read_250(value: Reading)", "def read_250(value: Missing)")
     measure_edits(mut b, move before, move after, incremental)
 }
 
-pub fn bench_edit_rebuild(mut b: std.perf.Bencher) -> u64 { edit_body(mut b, false) }
-pub fn bench_edit_annotation(mut b: std.perf.Bencher) -> u64 { edit_body(mut b, true) }
+pub fn bench_edit_rebuild(mut b: std.perf.Bencher) -> u64 { edit_annotation(mut b, false) }
+pub fn bench_edit_annotation(mut b: std.perf.Bencher) -> u64 { edit_annotation(mut b, true) }
 
 pub fn bench_edit_first_line(mut b: std.perf.Bencher) -> u64 {
     let before = sample_functions(500)
@@ -46,3 +46,15 @@ pub fn bench_edit_new_scope(mut b: std.perf.Bencher) -> u64 {
     let after = before.replace("def read_250(", "def extra(x): return x\ndef read_250(")
     measure_edits(mut b, move before, move after, true)
 }
+
+priv fn edit_method(mut b: std.perf.Bencher, incremental: bool) -> u64 {
+    let before = "class Readings:\n    def base(self, value): return value\n    def next(self, value): return value + 1\n"
+    for i in 0..500 {
+        before.push("    def read_$i(self):\n        return self.base($i)\n")
+    }
+    let after = before.replace("self.base(250)", "self.next(250)")
+    measure_edits(mut b, move before, move after, incremental)
+}
+
+pub fn bench_method_rebuild(mut b: std.perf.Bencher) -> u64 { edit_method(mut b, false) }
+pub fn bench_method_incremental(mut b: std.perf.Bencher) -> u64 { edit_method(mut b, true) }
