@@ -1,0 +1,48 @@
+namespace pythonls
+
+// The two immutable documents are prepared once. Only index maintenance
+// runs inside the loop, including detection of the changed lines.
+priv fn measure_edits(mut b: std.perf.Bencher, move before: str, move after: str, incremental: bool) -> u64 {
+    let left = heme.Document.new("untitled:bench", "python", 1, move before, .Utf16)
+    let right = heme.Document.new("untitled:bench", "python", 2, move after, .Utf16)
+    let current = analyze_source(left.text())
+    let forward = true
+    let checksum: u64 = 0
+    while b.step() {
+        let from: view heme.Document = if forward { left } else { right }
+        let next: view heme.Document = if forward { right } else { left }
+        current = if incremental { reindex(from, next, move current) }
+            else { analyze_source(next.text()) }
+        checksum += current.index.hits.len() + current.problems.len() + current.scanned
+        forward = !forward
+    }
+    checksum
+}
+
+priv fn edit_body(mut b: std.perf.Bencher, incremental: bool) -> u64 {
+    let before = sample_functions(500)
+    let after = before.replace("def read_250(value: Reading)", "def read_250(value: Missing)")
+    measure_edits(mut b, move before, move after, incremental)
+}
+
+pub fn bench_edit_rebuild(mut b: std.perf.Bencher) -> u64 { edit_body(mut b, false) }
+pub fn bench_edit_annotation(mut b: std.perf.Bencher) -> u64 { edit_body(mut b, true) }
+
+pub fn bench_edit_first_line(mut b: std.perf.Bencher) -> u64 {
+    let before = sample_functions(500)
+    let after = "# 🔬\r\n$before"
+    measure_edits(mut b, move before, move after, true)
+}
+
+pub fn bench_edit_shadow(mut b: std.perf.Bencher) -> u64 {
+    // A new module binding invalidates references on both sides of the edit.
+    let before = sample_functions(500)
+    let after = before.replace("def read_250(", "Reading = 0\ndef read_250(")
+    measure_edits(mut b, move before, move after, true)
+}
+
+pub fn bench_edit_new_scope(mut b: std.perf.Bencher) -> u64 {
+    let before = sample_functions(500)
+    let after = before.replace("def read_250(", "def extra(x): return x\ndef read_250(")
+    measure_edits(mut b, move before, move after, true)
+}

@@ -22,6 +22,7 @@ priv fn spelling(source: str, token: Token) -> view str from { source } {
     source[token.span.start..token.span.end]
 }
 
+@derive(Eq)
 priv struct Problem {
     span: Span
     code: str
@@ -29,8 +30,11 @@ priv struct Problem {
     opener: Option<Span> = .None
 }
 
+priv const MAX_PROBLEMS: u64 = 64
+priv const MAX_TOKENS: u64 = 250000
+
 priv fn push_problem(mut problems: Vec<Problem>, move problem: Problem) {
-    if problems.len() < 64 { problems.push(move problem) }
+    if problems.len() < MAX_PROBLEMS { problems.push(move problem) }
 }
 
 priv fn report(mut problems: Vec<Problem>, span: Span, move code: str, move message: str) {
@@ -43,6 +47,9 @@ priv struct Scanner {
     brackets: Vec<u64> = []
     problems: Vec<Problem> = []
     limited: bool = false
+    // Recovery can inspect later statements before rewinding. Until the
+    // damage is repaired, a later edit may change this statement too.
+    looked_ahead: bool = false
 }
 
 priv struct Statement {
@@ -196,7 +203,7 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
             continuation = 0
         }
         scan.count += 1
-        if scan.count > 250000 {
+        if scan.count > MAX_TOKENS {
             scan.limited = true
             break
         }
@@ -210,6 +217,7 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
                 break
             }
             if !quoted.closed {
+                scan.looked_ahead = true
                 let width: u64 = if triple(source, i, source.byte(i)) { 3 } else { 1 }
                 report(mut scan.problems, Span { start: i, end: i + width }, "unterminated-string", "Unterminated string literal")
                 stmt.broken = true
@@ -249,6 +257,7 @@ priv fn scan_statement(source: str, mut scan: Scanner, mut stmt: Statement) {
         stmt.tokens.push(Token { span: Span { start, end: i }, kind, depth })
     }
     if !scan.brackets.is_empty() {
+        scan.looked_ahead = true
         let span = stmt.tokens[scan.brackets[scan.brackets.len() - 1]].span
         let opener = source[span.start..span.end]
         report(mut scan.problems, span, "unclosed-bracket", "Unclosed '$opener'")

@@ -1,6 +1,6 @@
 namespace pythonls
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum HeaderStatus { Complete, MissingColon, MissingParameters, Incomplete }
 
 @derive(Copy)
@@ -147,6 +147,9 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     builder.definitions.push(Definition {
         name: name.span, signature, status: head.status, end: builder.last_end, body: child, is_class: head.is_class, role, group: id
     })
+    if parent == 0 {
+        builder.module.push(.Declaration { id, adjacent: builder.scopes[0].last_overload.is_some() })
+    }
     register_definition(mut builder, parent, spelling(source, name), id, stmt.indent)
     builder.scopes[parent].last_overload = if role is .Overload { .Some(builder.definitions[id].group) } else { .None }
     builder.candidates.push(Candidate { span: name.span, scope: parent, origin: .Declaration(id) })

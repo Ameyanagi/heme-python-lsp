@@ -163,9 +163,9 @@ priv fn expression(mut builder: Builder, source: str, scope: u64, tokens: [Token
             if next == ":=" {
                 let target = scope
                 while builder.scopes[target].kind is .Comprehension { target = builder.scopes[target].parent }
-                bind(mut builder, target, word, .Other)
+                bind_target(mut builder, source, target, token.span)
             } else if i > 0 && spelling(source, tokens[i - 1]) == "as" {
-                bind(mut builder, scope, word, .Other)
+                bind_target(mut builder, source, scope, token.span)
             } else if next != "=" || token.depth == 0 {
                 record_name(mut builder, source, scope, tokens, i, .Read)
             }

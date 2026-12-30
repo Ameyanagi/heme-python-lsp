@@ -1,0 +1,92 @@
+namespace pythonls
+
+// Exercise the actual callbacks with Heme's pinned TestClient. Collect the
+// publication before sending a query, since every exchange replaces it.
+priv fn answers(mut client: heme.TestClient<Python>, uri: str, caret: heme.Position) -> Vec<str>
+    fails { heme.TestError } {
+    let replies: Vec<str> = []
+    if client.diagnostics(uri) is .Some(publication) {
+        replies.push(std.json.encode(publication.diagnostics))
+    }
+    replies.push(std.json.encode(client.hover(uri, caret)?))
+    replies.push(std.json.encode(client.definition(uri, caret)?))
+    let refs = heme.ReferenceParams { position: caret, include_declaration: true }
+    replies.push(std.json.encode(client.references(uri, refs)?))
+    replies.push(std.json.encode(client.completion(uri, caret)?))
+    replies.push(std.json.encode(client.symbols(uri)?))
+    replies
+}
+
+test "incremental editor batches match a clean open for diagnostics, navigation, completion and outline" {
+    let uri = "file:///edits.py"
+    let prefix = helpers("prior", 12)
+    let suffix = helpers("later", 12)
+    let header = "def 計算(x):\r\n    '''Double.'''\r\n    return x * 2\r\n"
+    let call = "label = '🚀'; 計算(7)"
+    let original = "$prefix$header$suffix$call\r\n"
+    let added = "# 計算 🔬\r\n"
+    let changed = "$added$prefix$header${suffix}label = '🚀'; 計算(7]\r\n"
+    for enc in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        let live = heme.TestClient.with_options(python_server(), heme.TestOptions { encoding: enc })?
+        let fresh = heme.TestClient.with_options(python_server(), heme.TestOptions { encoding: enc })?
+        live.open(uri, "python", original)?
+        // The second edit sees the extra line added by the first.
+        let at = enc.units("label = '🚀'; 計算(7")
+        live.change(uri, move [
+            heme.TextEdit { range: on_line(0, 0, 0), new_text: added.clone() },
+            heme.TextEdit { range: on_line(100, at, at + 1), new_text: "]" },
+        ])?
+        assert live.workspace().context(uri).get()?.document.text() == changed
+        let publication = live.diagnostics(uri).get()?
+        assert publication.version == .Some(2) && publication.diagnostics.len() == 1
+        let caret = point(100, enc.units("label = '🚀'; 計"))
+        fresh.open(uri, "python", changed)?
+        assert answers(mut live, uri, caret)? == answers(mut fresh, uri, caret)?
+        fresh.close(uri)?
+
+        live.change(uri, move [heme.TextEdit { range: on_line(100, at, at + 1), new_text: ")" }])?
+        let .Some(saved) = live.state().indexes.get_view(uri) else { assert false; return }
+        assert saved.version == 3 && saved.analysis.scanned > 0 && saved.analysis.scanned < 100
+        assert live.diagnostics(uri).get()?.diagnostics.is_empty()
+        fresh.open(uri, "python", "$added$original")?
+        assert answers(mut live, uri, caret)? == answers(mut fresh, uri, caret)?
+        fresh.close(uri)?
+
+        // The definition changes in the middle. Both the use and the
+        // partially typed completion prefix are in the reused suffix.
+        let rename = "$added$original".replace("def 計算(", "def 計量(")
+        live.change(uri, move [heme.TextEdit { range: on_line(49, 4, 4 + enc.units("計算")), new_text: "計量" }])?
+        assert live.workspace().context(uri).get()?.document.text() == rename
+        fresh.open(uri, "python", rename)?
+        assert answers(mut live, uri, caret)? == answers(mut fresh, uri, caret)?
+        assert live.definition(uri, caret)?.is_none()
+        let list = live.completion(uri, caret)?.get()?
+        assert list.items.len() == 1 && list.items[0].label == "計量"
+        live.close(uri)?
+        assert !live.state().indexes.contains(uri)
+        live.open(uri, "python", original)?
+        assert live.definition(uri, point(99, caret.character))?.is_some()
+        live.shutdown()?
+        fresh.shutdown()?
+    }
+}
+
+test "incremental cached diagnostics survive an identical full sync and invalidation drops the entire cache" {
+    let uri = "untitled:same"
+    let client = heme.TestClient.new(python_server())?
+    let source = helpers("function", 8)
+    source.push("function_1(0]\n")
+    client.open(uri, "python", source)?
+    let before = std.json.encode(client.diagnostics(uri).get()?.diagnostics)
+    client.replace(uri, source)?
+    let .Some(saved) = client.state().indexes.get_view(uri) else { assert false; return }
+    assert saved.analysis.scanned == 0 && saved.version == 2
+    let again = client.diagnostics(uri).get()?
+    assert again.version == .Some(2) && std.json.encode(again.diagnostics) == before
+    client.change(uri, move [heme.TextEdit { range: on_line(999, 0, 0), new_text: "?" }])?
+    assert !client.state().indexes.contains(uri)
+    client.replace(uri, "def latest(): pass\nlatest()\n")?
+    assert client.diagnostics(uri).get()?.diagnostics.is_empty()
+    assert client.definition(uri, point(1, 2))?.is_some()
+    client.shutdown()?
+}

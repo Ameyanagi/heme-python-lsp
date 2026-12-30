@@ -1,0 +1,144 @@
+namespace pythonls
+
+// Local namespaces belong to one top-level suite. The module is shared by
+// all of them, so keep its writes in source order, including duplicates.
+@derive(Copy, Eq)
+priv enum ModuleBinding {
+    Target { name: Span }
+    Declaration { id: u64, adjacent: bool }
+}
+
+priv fn bind_target(mut builder: Builder, source: str, scope: u64, name: Span) {
+    if scope == 0 { builder.module.push(.Target(name)) }
+    bind(mut builder, scope, source[name.start..name.end], .Other)
+}
+
+// A boundary records the lengths of all tables before a top-level statement.
+// Scope zero always denotes the module. Byte positions are absolute, even
+// when the scanner is building only the part between two boundaries.
+@derive(Copy, Eq)
+priv struct Boundary {
+    at: u64
+    tokens: u64
+    definitions: u64
+    scopes: u64
+    sites: u64
+    bindings: u64
+    problems: u64
+}
+
+priv struct Analysis {
+    index: Index
+    problems: Vec<Problem>
+    boundaries: Vec<Boundary> = []
+    module: Vec<ModuleBinding> = []
+    scanned: u64 = 0
+}
+
+priv struct Region {
+    builder: Builder
+    problems: Vec<Problem>
+    boundaries: Vec<Boundary>
+    // Number of potential joins consumed before the scan met an old boundary.
+    skipped: u64 = 0
+}
+
+priv fn boundary(builder: Builder, scan: Scanner) -> Boundary {
+    Boundary {
+        at: scan.at, tokens: scan.count, definitions: builder.definitions.len()
+        scopes: builder.scopes.len(), sites: builder.candidates.len()
+        bindings: builder.module.len(), problems: scan.problems.len()
+    }
+}
+
+// The next unindented statement will close any remaining suites. A header
+// awaiting its body, a decorator and an overload chain still need that next
+// statement, so never cut between them. Keep recovery lookahead in one unit.
+priv fn can_split(builder: Builder, scan: Scanner) -> bool {
+    !scan.looked_ahead && !builder.waiting && builder.pending.role is .Plain &&
+        builder.scopes[0].last_overload.is_none()
+}
+
+@derive(Copy)
+priv struct Tail {
+    boundaries: [Boundary]
+    old_start: u64
+    new_start: u64
+}
+
+priv fn scan_region(source: str, start: u64, prior_tokens: u64, tail: Tail) -> Option<Region> {
+    let builder = Builder {}
+    let scan = Scanner { at: start }
+    let stmt = Statement {}
+    let boundaries: Vec<Boundary> = [boundary(builder, scan)]
+    let skipped: u64 = 0
+    while scan.at < source.len() {
+        let split = can_split(builder, scan)
+        if scan.at >= tail.new_start {
+            let old = scan.at - tail.new_start + tail.old_start
+            while skipped < tail.boundaries.len() && tail.boundaries[skipped].at < old { skipped += 1 }
+            if split && scan.at > start && skipped < tail.boundaries.len() && tail.boundaries[skipped].at == old {
+                break
+            }
+        }
+        let before = boundary(builder, scan)
+        scan_statement(source, mut scan, mut stmt)
+        if scan.limited || scan.count + prior_tokens > MAX_TOKENS { return .None }
+        if stmt.tokens.is_empty() { continue }
+        // Bound metadata for a long run of tiny statements. A checkpoint
+        // covers at least 16 tokens unless an edit has split an existing run.
+        if split && stmt.indent == 0 && before.tokens - boundaries[boundaries.len() - 1].tokens >= 16 {
+            boundaries.push(before)
+        }
+        analyze_statement(mut builder, source, stmt, mut scan)
+        if scan.limited || builder.limited { return .None }
+    }
+    if scan.at == source.len() { skipped = tail.boundaries.len() }
+    if builder.waiting { missing_body(builder, mut scan.problems) }
+    close_scopes(mut builder, 0)
+    boundaries.push(boundary(builder, scan))
+    .Some(Region { builder, problems: move scan.problems, boundaries, skipped })
+}
+
+priv fn limited_analysis() -> Analysis {
+    let problem = Problem {
+        span: Span { start: 0, end: 0 }
+        code: "analysis-limit"
+        message: "Python indexing skipped because this file exceeds the token or nesting limit"
+    }
+    Analysis { index: Index {}, problems: [move problem] }
+}
+
+// Resolve only after the last declaration, so forward references and
+// shadowing do not depend on when the editor requests navigation.
+priv fn resolve_sites(builder: Builder, source: str, start: u64, end: u64, move hits: Vec<Hit> = []) -> Vec<Hit> {
+    hits.clear()
+    for candidate in builder.candidates[start..end] {
+        if resolve(builder, source, candidate) is .Some(id) {
+            hits.push(Hit { span: candidate.span, id })
+        }
+    }
+    hits
+}
+
+priv fn finish_analysis(move part: Region, move hits: Vec<Hit>, scanned: u64) -> Analysis {
+    let builder = move part.builder
+    // Adjacency is local to the parse. It is never inherited by a new part.
+    builder.scopes[0].last_overload = .None
+    let index = Index {
+        definitions: move builder.definitions, hits
+        scopes: move builder.scopes, candidates: move builder.candidates
+    }
+    Analysis {
+        index, problems: move part.problems, module: move builder.module
+        boundaries: move part.boundaries, scanned
+    }
+}
+
+priv fn analyze_source(source: str) -> Analysis {
+    let tail = Tail { boundaries: [], old_start: 0, new_start: source.len() }
+    let .Some(part) = scan_region(source, 0, 0, tail) else { return limited_analysis() }
+    let scanned = part.boundaries[part.boundaries.len() - 1].tokens
+    let hits = resolve_sites(part.builder, source, 0, part.builder.candidates.len())
+    finish_analysis(move part, move hits, scanned)
+}

@@ -40,7 +40,7 @@ priv fn import_bindings(mut builder: Builder, source: str, scope: u64, tokens: [
     for token in tokens {
         let word = spelling(source, token)
         if word == "," || word == "import" {
-            if imported is .Some(name) { bind(mut builder, scope, source[name.start..name.end], .Other) }
+            if imported is .Some(name) { bind_target(mut builder, source, scope, name) }
             imported = .None
             target = true
         } else if word == "as" { target = true }
@@ -50,7 +50,7 @@ priv fn import_bindings(mut builder: Builder, source: str, scope: u64, tokens: [
             imported = .Some(token.span)
         }
     }
-    if imported is .Some(name) { bind(mut builder, scope, source[name.start..name.end], .Other) }
+    if imported is .Some(name) { bind_target(mut builder, source, scope, name) }
 }
 
 // A name is bound only if it is a target. Receivers and subscript
@@ -79,7 +79,7 @@ priv fn targets(mut builder: Builder, source: str, scope: u64, tokens: [Token], 
             } else if i > 0 && spelling(source, tokens[i - 1]) == "." {
                 record_name(mut builder, source, scope, tokens, i, access)
             } else {
-                bind(mut builder, scope, word, .Other)
+                bind_target(mut builder, source, scope, token.span)
             }
         }
         i += 1
@@ -107,7 +107,7 @@ priv fn type_alias(mut builder: Builder, source: str, scope: u64, tokens: [Token
         equal += tokens[2].close + 1
     }
     if equal >= tokens.len() || spelling(source, tokens[equal]) != "=" { return false }
-    bind(mut builder, scope, spelling(source, tokens[1]), .Other)
+    bind_target(mut builder, source, scope, tokens[1].span)
     let local = scope
     if equal > 2 {
         local = type_scope(mut builder, scope)
@@ -201,7 +201,7 @@ priv fn case_pattern(mut builder: Builder, source: str, scope: u64, tokens: [Tok
         if next == "." || next == "(" || (i > 0 && spelling(source, tokens[i - 1]) == ".") {
             record_name(mut builder, source, scope, tokens, i, .Read)
         } else if next != "=" && name != "_" && !keyword(source, tokens[i].span) {
-            bind(mut builder, scope, name, .Other)
+            bind_target(mut builder, source, scope, tokens[i].span)
         }
     }
     if guard < tokens.len() { expression(mut builder, source, scope, tokens[(guard + 1)..]) }

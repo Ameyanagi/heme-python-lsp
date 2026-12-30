@@ -9,6 +9,7 @@ priv struct Index {
     candidates: Vec<Candidate> = []
 }
 
+@derive(Eq)
 priv struct Definition {
     name: Span
     signature: Span
@@ -22,7 +23,7 @@ priv struct Definition {
     is_class: bool
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Hit {
     span: Span
     id: u64
@@ -37,14 +38,14 @@ priv fn hit_at(index: Index, at: u64) -> Option<Hit> {
     .None
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Binding {
     Symbol { id: u64 }
     Receiver { class_scope: u64 }
     Other
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum ScopeKind { Plain, Class, Comprehension, TypeParameters }
 
 priv struct Scope {
@@ -73,17 +74,17 @@ priv fn visible_scope(scopes: [Scope], start: u64, scope: u64) -> bool {
         (scopes[start].kind is .TypeParameters && scopes[start].parent == scope)
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Access { Read, Write, Delete }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Origin {
     Declaration { id: u64 }
     Bare
     Member { owner: Span, access: Access, next_line_call: bool }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Candidate {
     span: Span
     scope: u64
@@ -91,6 +92,7 @@ priv struct Candidate {
 }
 
 priv struct Builder {
+    module: Vec<ModuleBinding> = []
     definitions: Vec<Definition> = []
     candidates: Vec<Candidate> = []
     // Scope zero is the module. Only suites change the active indentation.
@@ -161,45 +163,4 @@ priv fn resolve(builder: Builder, source: str, candidate: Candidate) -> Option<u
             accessor(builder.definitions, id, if access is .Write { .Setter } else { .Deleter })
         },
     }
-}
-
-priv struct Analysis {
-    index: Index
-    problems: Vec<Problem>
-}
-
-priv fn analyze_source(source: str) -> Analysis {
-    let builder = Builder {}
-    let scan = Scanner {}
-    let stmt = Statement {}
-    while scan.at < source.len() {
-        scan_statement(source, mut scan, mut stmt)
-        if scan.limited { break }
-        if stmt.tokens.is_empty() { continue }
-        analyze_statement(mut builder, source, stmt, mut scan)
-        if scan.limited || builder.limited { break }
-    }
-    if scan.limited || builder.limited {
-        let problem = Problem {
-            span: Span { start: 0, end: 0 }
-            code: "analysis-limit"
-            message: "Python indexing skipped because this file exceeds the token or nesting limit"
-        }
-        return Analysis { index: Index {}, problems: [move problem] }
-    }
-    if builder.waiting { missing_body(builder, mut scan.problems) }
-    close_scopes(mut builder, 0)
-    // Resolve after the last declaration so forward calls and shadowing are
-    // independent of the order in which the editor requests navigation.
-    let hits: Vec<Hit> = []
-    for candidate in builder.candidates {
-        if resolve(builder, source, candidate) is .Some(id) {
-            hits.push(Hit { span: candidate.span, id })
-        }
-    }
-    let index = Index {
-        definitions: move builder.definitions, hits
-        scopes: move builder.scopes, candidates: move builder.candidates
-    }
-    Analysis { index, problems: move scan.problems }
 }

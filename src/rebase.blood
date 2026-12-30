@@ -1,0 +1,119 @@
+namespace pythonls
+
+// The replacement and the retained suffix each move from one boundary to
+// another. Subtract the old base before adding the new one, so deletions
+// never require a signed offset or wrapping arithmetic.
+priv fn moved_span(span: Span, old: Boundary, next: Boundary) -> Span {
+    Span { start: span.start - old.at + next.at, end: span.end - old.at + next.at }
+}
+
+priv fn moved_scope(id: u64, old: Boundary, next: Boundary) -> u64 {
+    if id == 0 { 0 } else { id - old.scopes + next.scopes }
+}
+
+priv fn moved_definition(id: u64, old: Boundary, next: Boundary) -> u64 {
+    id - old.definitions + next.definitions
+}
+
+priv fn rebase_scope(mut scope: Scope, old: Boundary, next: Boundary) {
+    scope.parent = moved_scope(scope.parent, old, next)
+    if scope.depth > 0 { scope.owner = moved_definition(scope.owner, old, next) }
+    if scope.last_overload is .Some(id) { scope.last_overload = .Some(moved_definition(id, old, next)) }
+    let values = scope.names.values_view_mut()
+    for binding in mut values {
+        match binding {
+            .Symbol(id) => { binding = .Symbol(moved_definition(id, old, next)) },
+            .Receiver(id) => { binding = .Receiver(moved_scope(id, old, next)) },
+            .Other => (),
+        }
+    }
+}
+
+priv fn rebase_definition(mut def: Definition, old: Boundary, next: Boundary) {
+    def.name = moved_span(def.name, old, next)
+    def.signature = moved_span(def.signature, old, next)
+    if def.summary is .Some(span) { def.summary = .Some(moved_span(span, old, next)) }
+    def.end = def.end - old.at + next.at
+    def.body = moved_scope(def.body, old, next)
+    def.group = moved_definition(def.group, old, next)
+    for id in mut def.members { id = moved_definition(id, old, next) }
+}
+
+priv fn rebase_candidate(mut site: Candidate, old: Boundary, next: Boundary) {
+    site.span = moved_span(site.span, old, next)
+    site.scope = moved_scope(site.scope, old, next)
+    match site.origin {
+        .Declaration(id) => { site.origin = .Declaration(moved_definition(id, old, next)) },
+        .Member { owner, access, next_line_call } => {
+            site.origin = .Member { owner: moved_span(owner, old, next), access, next_line_call }
+        },
+        .Bare => (),
+    }
+}
+
+priv fn rebase(mut part: Region, first: u64, next: Boundary) {
+    let old = part.boundaries[first]
+    if old == next { return }
+    let moved_ids = old.definitions != next.definitions || old.scopes != next.scopes
+    if moved_ids {
+        for i in old.scopes..part.builder.scopes.len() {
+            rebase_scope(mut part.builder.scopes[i], old, next)
+        }
+    }
+    if moved_ids || old.at != next.at {
+        for i in old.definitions..part.builder.definitions.len() {
+            rebase_definition(mut part.builder.definitions[i], old, next)
+        }
+        for i in old.sites..part.builder.candidates.len() {
+            rebase_candidate(mut part.builder.candidates[i], old, next)
+        }
+        for i in old.bindings..part.builder.module.len() {
+            part.builder.module[i] = match part.builder.module[i] {
+                .Target(name) => .Target(moved_span(name, old, next)),
+                .Declaration { id, adjacent } => .Declaration { id: moved_definition(id, old, next), adjacent },
+            }
+        }
+        for i in old.problems..part.problems.len() {
+            part.problems[i].span = moved_span(part.problems[i].span, old, next)
+            if part.problems[i].opener is .Some(span) {
+                part.problems[i].opener = .Some(moved_span(span, old, next))
+            }
+        }
+    }
+    for i in first..part.boundaries.len() {
+        let b = part.boundaries[i]
+        part.boundaries[i] = Boundary {
+            at: b.at - old.at + next.at, tokens: b.tokens - old.tokens + next.tokens
+            definitions: moved_definition(b.definitions, old, next), scopes: moved_scope(b.scopes, old, next)
+            sites: b.sites - old.sites + next.sites, bindings: b.bindings - old.bindings + next.bindings
+            problems: std.num.min(MAX_PROBLEMS, b.problems - old.problems + next.problems)
+        }
+    }
+}
+
+// Replace a run of table rows without cloning retained scopes or strings.
+// Equal-length replacements only touch the rows that actually changed.
+priv fn splice<T: std.Storable>(mut rows: Vec<T>, start: u64, end: u64, move replacement: Vec<T>) {
+    let length = rows.len()
+    if end == length {
+        rows.truncate(start)
+        rows.append_move(move replacement)
+        return
+    }
+    let after = start + replacement.len()
+    if after > end { rows.reserve(after - end) }
+    let i = start
+    for row in move replacement {
+        if i < end { rows[i] = move row } else { rows.push(move row) }
+        i += 1
+    }
+    if after > end {
+        let total = rows.len()
+        let values = rows.slice_mut(0, total)
+        std.slice.rotate(mut values, end, length, total)
+    } else if after < end {
+        let values = rows.slice_mut(0, length)
+        for j in end..length { values.swap(j - end + after, j) }
+        rows.truncate(length - end + after)
+    }
+}

@@ -1,0 +1,140 @@
+namespace pythonls
+
+// Outside the edited suites, a function is observed only by its name and
+// definition ID. Its current signature and docstring are read on demand.
+// A class also exposes its member bindings. Compare their targets after
+// rebasing. A changed export or overload requires module-wide resolution.
+priv fn same_exports(previous: str, source: str, old: Analysis, part: Region,
+    start: Boundary, end: Boundary, after: Boundary) -> bool {
+    if end.bindings != after.bindings || end.definitions != after.definitions { return false }
+    for i in 0..part.builder.module.len() {
+        let entry = old.module[start.bindings + i]
+        match part.builder.module[i] {
+            .Target(name) => {
+                let .Target(prior) = entry else { return false }
+                if previous[prior.start..prior.end] != source[name.start..name.end] { return false }
+            },
+            .Declaration { id, .. } => {
+                let .Declaration { id: before, .. } = entry else { return false }
+                if id != before { return false }
+                let a = old.index.definitions[id]
+                let b = part.builder.definitions[id - start.definitions]
+                if a.is_class != b.is_class || !(a.role is .Plain) || !(b.role is .Plain) { return false }
+                if previous[a.name.start..a.name.end] != source[b.name.start..b.name.end] { return false }
+                if a.is_class {
+                    // IDs in the new rows are absolute, but the temporary
+                    // table still starts at scope one after its module.
+                    let left = old.index.scopes[a.body].names
+                    let right = part.builder.scopes[b.body - start.scopes + 1].names
+                    if !std.slice.eq(left.keys_view(), right.keys_view()) ||
+                        !std.slice.eq(left.values_view(), right.values_view()) { return false }
+                }
+            },
+        }
+    }
+    true
+}
+
+// A later write can make earlier uses ambiguous, or removing it can make
+// them navigable again. Replay in source order to preserve completion order
+// as well as forward lookup. Suite-local tables are already complete.
+priv fn rebuild_module(mut builder: Builder, source: str) {
+    let entries = std.mem.take(mut builder.module)
+    builder.scopes[0].names.clear()
+    builder.scopes[0].last_overload = .None
+    for entry in entries {
+        match entry {
+            .Target(name) => bind(mut builder, 0, source[name.start..name.end], .Other),
+            .Declaration { id, adjacent } => {
+                if !adjacent { builder.scopes[0].last_overload = .None }
+                let name = builder.definitions[id].name
+                let indent = builder.scopes[builder.definitions[id].body].indent
+                builder.definitions[id].group = id
+                builder.definitions[id].members.clear()
+                register_definition(mut builder, 0, source[name.start..name.end], id, indent)
+                builder.scopes[0].last_overload = if builder.definitions[id].role is .Overload {
+                    .Some(builder.definitions[id].group)
+                } else { .None }
+            },
+        }
+    }
+    builder.module = move entries
+}
+
+priv fn update_hits(mut hits: Vec<Hit>, builder: Builder, source: str,
+    start: Boundary, end: Boundary, after: Boundary) {
+    let first = std.slice.partition_point(hits, |hit| { hit.span.start < start.at })
+    let last = std.slice.partition_point(hits, |hit| { hit.span.start < end.at })
+    if end.at != after.at {
+        for i in last..hits.len() { hits[i].span = moved_span(hits[i].span, end, after) }
+    }
+    splice(mut hits, first, last, resolve_sites(builder, source, start.sites, after.sites))
+}
+
+priv fn merge_region(mut saved: Region, move patch: Region, first: u64, last: u64,
+    start: Boundary, end: Boundary, after: Boundary) {
+    rebase(mut saved, last, after)
+    // Drop the temporary module namespace. The retained one is either still
+    // valid or will be reconstructed from the merged sequence of writes.
+    patch.builder.scopes.drop_front(1)
+    splice(mut saved.builder.scopes, start.scopes, end.scopes, move patch.builder.scopes)
+    splice(mut saved.builder.definitions, start.definitions, end.definitions, move patch.builder.definitions)
+    splice(mut saved.builder.candidates, start.sites, end.sites, move patch.builder.candidates)
+    splice(mut saved.builder.module, start.bindings, end.bindings, move patch.builder.module)
+    splice(mut saved.problems, start.problems, end.problems, move patch.problems)
+    if saved.problems.len() > MAX_PROBLEMS { saved.problems.truncate(MAX_PROBLEMS) }
+    splice(mut saved.boundaries, first, last + 1, move patch.boundaries)
+}
+
+priv fn reindex(previous: heme.Document, doc: heme.Document, move old: Analysis) -> Analysis {
+    let source = doc.text()
+    let .Some(change) = doc.changes_since(previous) else {
+        old.scanned = 0
+        return move old
+    }
+    // A limited analysis has no safe checkpoints. At the diagnostic cap
+    // hidden problems might become visible when an earlier one is repaired.
+    if old.boundaries.is_empty() || old.problems.len() == MAX_PROBLEMS { return analyze_source(source) }
+    let begin = previous.line_start(change.start) ?? previous.text().len()
+    let old_start = previous.line_start(change.previous_end) ?? previous.text().len()
+    let new_start = doc.line_start(change.end) ?? source.len()
+    let eof = old.boundaries.len() - 1
+    // A checkpoint can start with blank or comment lines. Back up one
+    // checkpoint so a newly indented first token can join the preceding suite.
+    let past = std.slice.partition_point(old.boundaries[..eof], |b| { b.at <= begin })
+    let first = if past > 1 { past - 2 } else { 0u64 }
+    let start = old.boundaries[first]
+    let suffix = std.num.max(first + 1, std.slice.partition_point(old.boundaries[..eof], |b| { b.at < old_start }))
+    let tail = Tail { boundaries: old.boundaries[suffix..eof], old_start, new_start }
+    let .Some(patch) = scan_region(source, start.at, start.tokens, tail) else { return limited_analysis() }
+    let last = suffix + patch.skipped
+    let end = old.boundaries[last]
+    let scanned = patch.boundaries[patch.boundaries.len() - 1].tokens
+    if start.tokens + scanned + (old.boundaries[eof].tokens - end.tokens) > MAX_TOKENS {
+        return limited_analysis()
+    }
+    if first == 0 && last == eof {
+        let hits = resolve_sites(patch.builder, source, 0, patch.builder.candidates.len())
+        return finish_analysis(move patch, move hits, scanned)
+    }
+
+    rebase(mut patch, 0, start)
+    let after = patch.boundaries[patch.boundaries.len() - 1]
+    let stable = same_exports(previous.text(), source, old, patch, start, end, after)
+    let saved = Region {
+        builder: Builder {
+            definitions: move old.index.definitions, candidates: move old.index.candidates
+            scopes: move old.index.scopes, module: move old.module
+        }
+        problems: move old.problems, boundaries: move old.boundaries
+    }
+    merge_region(mut saved, move patch, first, last, start, end, after)
+    let hits = move old.index.hits
+    if stable {
+        update_hits(mut hits, saved.builder, source, start, end, after)
+    } else {
+        rebuild_module(mut saved.builder, source)
+        hits = resolve_sites(saved.builder, source, 0, saved.builder.candidates.len(), move hits)
+    }
+    finish_analysis(move saved, move hits, scanned)
+}
