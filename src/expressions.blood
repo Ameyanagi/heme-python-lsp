@@ -22,10 +22,17 @@ priv fn group_end(tokens: [Token], i: u64) -> u64 {
     std.num.min(tokens.len(), i + distance)
 }
 
-// Parameter names are local to the new scope. Annotations and defaults are
-// evaluated in the enclosing scope, including defaults that are lambdas.
-priv fn parameters(mut builder: Builder, source: str, parent: u64, child: u64,
-    tokens: [Token], depth: u64, method: bool) {
+// Function annotations can see the function's type parameters. Its default
+// arguments are evaluated outside that scope, including lambda expressions.
+@derive(Copy)
+priv struct ParameterScopes {
+    local: u64
+    annotations: u64
+    defaults: u64
+    receiver: Option<u64> = .None
+}
+
+priv fn parameters(mut builder: Builder, source: str, scopes: ParameterScopes, tokens: [Token], depth: u64) {
     let start: u64 = 0
     while start < tokens.len() {
         let end = separator(source, tokens, start, depth, ",")
@@ -33,31 +40,49 @@ priv fn parameters(mut builder: Builder, source: str, parent: u64, child: u64,
         while i < end && spelling(source, tokens[i]) == "*" { i += 1 }
         if i < end && tokens[i].kind is .Name {
             let name = spelling(source, tokens[i])
-            let binding = if method && i == 0 && (name == "self" || name == "cls") {
-                Binding.Receiver(parent)
+            let binding = if scopes.receiver is .Some(owner) && i == 0 && (name == "self" || name == "cls") {
+                Binding.Receiver(owner)
             } else { Binding.Other }
-            bind(mut builder, child, name, binding)
+            bind(mut builder, scopes.local, name, binding)
             let part = tokens[(i + 1)..end]
             let equal = separator(source, part, 0, depth, "=")
-            expression(mut builder, source, parent, part[..equal])
-            if equal < part.len() { expression(mut builder, source, parent, part[(equal + 1)..]) }
+            expression(mut builder, source, scopes.annotations, part[..equal])
+            if equal < part.len() { expression(mut builder, source, scopes.defaults, part[(equal + 1)..]) }
         }
         start = end + 1
     }
 }
 
+priv fn type_scope(mut builder: Builder, parent: u64) -> u64 {
+    let id = builder.scopes.len()
+    builder.scopes.push(Scope { parent, kind: .TypeParameters })
+    id
+}
+
+priv fn type_parameters(mut builder: Builder, source: str, scope: u64, group: [Token]) {
+    let scopes = ParameterScopes { local: scope, annotations: scope, defaults: scope }
+    parameters(mut builder, source, scopes, group[1..group_end(group, 0)], 1)
+}
+
 priv fn analyze_header(mut builder: Builder, source: str, parent: u64, child: u64, tokens: [Token], head: Header) {
-    expression(mut builder, source, parent, tokens[(head.name + 1)..head.arguments])
+    let annotations = builder.scopes[child].parent
+    if annotations != parent {
+        type_parameters(mut builder, source, annotations, tokens[(head.name + 1)..head.arguments])
+    }
     let tail = tokens[head.arguments..head.colon]
     if tail.is_empty() { return }
     if head.is_class {
-        expression(mut builder, source, parent, tail)
+        expression(mut builder, source, annotations, tail)
         return
     }
     let right = group_end(tail, 0)
-    parameters(mut builder, source, parent, child, tail[1..right], 1, builder.scopes[parent].is_class)
+    let scopes = ParameterScopes {
+        local: child, annotations, defaults: parent
+        receiver: if builder.scopes[parent].kind is .Class { .Some(parent) } else { .None }
+    }
+    parameters(mut builder, source, scopes, tail[1..right], 1)
     // Parentheses in a return annotation never open a second parameter list.
-    if right < tail.len() { expression(mut builder, source, parent, tail[(right + 1)..]) }
+    if right < tail.len() { expression(mut builder, source, annotations, tail[(right + 1)..]) }
 }
 
 priv fn lambda_expression(mut builder: Builder, source: str, parent: u64, tokens: [Token], start: u64) -> u64 {
@@ -70,7 +95,8 @@ priv fn lambda_expression(mut builder: Builder, source: str, parent: u64, tokens
     if depth > 0 { end = separator(source, tokens[..end], colon + 1, depth, ":") }
     let child = builder.scopes.len()
     builder.scopes.push(Scope { parent })
-    parameters(mut builder, source, parent, child, tokens[(start + 1)..colon], depth, false)
+    let scopes = ParameterScopes { local: child, annotations: parent, defaults: parent }
+    parameters(mut builder, source, scopes, tokens[(start + 1)..colon], depth)
     expression(mut builder, source, child, tokens[(colon + 1)..end])
     end
 }
@@ -88,7 +114,7 @@ priv fn comprehension(mut builder: Builder, source: str, parent: u64, tokens: [T
     if first >= tokens.len() { return }
     let depth = tokens[first].depth
     let child = builder.scopes.len()
-    builder.scopes.push(Scope { parent, comprehension: true })
+    builder.scopes.push(Scope { parent, kind: .Comprehension })
     // Record the element before the targets to preserve source order. The
     // final lookup pass sees every target even in the leading expression.
     expression(mut builder, source, child, tokens[..first])
@@ -136,7 +162,7 @@ priv fn expression(mut builder: Builder, source: str, scope: u64, tokens: [Token
             let next: view str = if i + 1 == tokens.len() { source[..0] } else { spelling(source, tokens[i + 1]) }
             if next == ":=" {
                 let target = scope
-                while builder.scopes[target].comprehension { target = builder.scopes[target].parent }
+                while builder.scopes[target].kind is .Comprehension { target = builder.scopes[target].parent }
                 bind(mut builder, target, word, .Other)
             } else if i > 0 && spelling(source, tokens[i - 1]) == "as" {
                 bind(mut builder, scope, word, .Other)

@@ -213,7 +213,9 @@ test "partial Python snapshots keep spans ordered, in bounds and on scalar bound
         ")", "]", "'", "\"", "'''", "f\"", "f'{", "#", "# note\n", "0xAB", "\r", "\n", "\r\n", "\\", "\t", "   ",
         "α", "明", "é", "🔬", "\u{0}", ";", " ", ".x", " * ", "pass", " -> ", "\u{feff}", "f'{x:", "f\"{a",
         "lambda ", "lambda f: ", " for ", " in ", " if ", "async ", "with ", "as ", "try: ", "else: ", "del ",
-        " += ", " := ", ",", "def f(): ", "@overload\n", "@f.setter\n", "@property\n", "class C:\n    "]
+        " += ", " := ", ",", "def f(): ", "@overload\n", "@f.setter\n", "@property\n", "class C:\n    ",
+        "class C[f]: ", "def f[T](", "type Alias[f] = ", "def f(x)\n    ", "def f:\n", "match x:\n    ",
+        "case ", "case [f]: ", "case[f]: ", "self.\n", "class X[", "type ", "@matrix\n", "\u{1b}", "\u{9b}"]
     let source = "def f(): pass\n"
     for _ in 0..t.pick(64) { source.push(pieces[t.pick(pieces.len())]) }
     let result = analyze_source(source)
@@ -221,6 +223,7 @@ test "partial Python snapshots keep spans ordered, in bounds and on scalar bound
     for id in 0..index.definitions.len() {
         let symbol = index.definitions[id]
         assert symbol.body < index.scopes.len() && index.scopes[symbol.body].owner == id
+        assert suite_parent(index.scopes, symbol.body) < symbol.body
         assert symbol.group <= id
         for member in symbol.members {
             assert member > id && index.definitions[member].group == id

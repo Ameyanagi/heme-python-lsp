@@ -24,6 +24,10 @@ exports.run = async function () {
 
   const command = (name, ...args) => vscode.commands.executeCommand('vscode.execute' + name + 'Provider', doc.uri, ...args)
   const diagnostics = () => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-python')
+  const replaceDocument = async text => {
+    const all = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
+    assert.ok(await editor.edit(edit => edit.replace(all, text)))
+  }
   const word = (line, name) => {
     const start = doc.lineAt(line).text.indexOf(name)
     assert.notEqual(start, -1)
@@ -102,8 +106,7 @@ exports.run = async function () {
     'recovered()',
     'values = [rec(x) for x in data]'
   ].join('\n')
-  const whole = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
-  assert.ok(await editor.edit(edit => edit.replace(whole, source)))
+  await replaceDocument(source)
   await waitFor(() => diagnostics().some(d => d.code === 'unterminated-string'), 'Expected an unfinished f-string')
   for (const [line, name, target] of [[7, 'Foo', 0], [8, 'value', 5], [9, 'value', 3], [12, 'recovered', 11]]) {
     const found = await command('Definition', word(line, name).end)
@@ -139,8 +142,7 @@ exports.run = async function () {
     'next(user for user in users if user.id == 1).name = "n"',
     'user()'
   ].join('\n')
-  const all = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
-  assert.ok(await editor.edit(edit => edit.replace(all, partial)))
+  await replaceDocument(partial)
   await waitFor(() => diagnostics().length === 2, 'Expected the two structural errors')
   assert.deepEqual(diagnostics().map(d => d.code).sort(), ['missing-colon', 'unclosed-bracket'])
   const recoveredOutline = await command('DocumentSymbol')
@@ -181,10 +183,10 @@ exports.run = async function () {
     'def survive(',
     '    item: Foo,',
     ') -> Foo: return item',
+    'class Generic[Foo]: value: Foo',
     'class View(Fo'
   ].join('\n')
-  const current = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(doc.lineCount - 1).range.end)
-  assert.ok(await editor.edit(edit => edit.replace(current, headers)))
+  await replaceDocument(headers)
   await waitFor(() => diagnostics().length === 2, 'Expected a broken format specifier and an open base list')
   assert.deepEqual(diagnostics().map(d => d.code).sort(), ['unclosed-bracket', 'unterminated-string'])
   const annotated = await command('Definition', word(3, 'Foo').start)
@@ -192,11 +194,12 @@ exports.run = async function () {
   assert.ok(annotated[0].range.isEqual(word(0, 'Foo')))
   const surviving = (await command('DocumentSymbol')).find(s => s.name === 'survive')
   assert.equal(surviving.detail, '(item: Foo,) -> Foo')
-  const base = await command('CompletionItem', word(8, 'Fo').end)
+  assert.equal((await command('Definition', doc.lineAt(8).range.end)).length, 0)
+  const base = await command('CompletionItem', word(9, 'Fo').end)
   assert.ok(base.items.some(i => i.label === 'Foo' && i.kind === vscode.CompletionItemKind.Class))
   assert.ok(await editor.edit(edit => {
     edit.replace(doc.lineAt(4).range, 'd = {"k": f"{1:10}"}')
-    edit.insert(doc.lineAt(8).range.end, 'o): pass')
+    edit.insert(doc.lineAt(9).range.end, 'o): pass')
   }))
   await waitFor(() => diagnostics().length === 0, 'Expected a valid dictionary and completed class header')
   console.log('Heme Python passed VSIX navigation, Outline, completion and UTF-16 edit tests')

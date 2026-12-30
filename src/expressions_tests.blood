@@ -1,0 +1,90 @@
+namespace pythonls
+
+test "class type parameters shadow outer functions across methods and nested functions" {
+    let source = r#"def T(): pass
+class Base: pass
+class A[T: Base](Base):
+    field: T
+    def read(self, value: T) -> T:
+        def nested() -> T: return T
+        return nested()
+    def run(self): return self.read(T)
+A.read
+T()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 1, 1, 3, 4, 4, 5, 3, 2, 3, 0]
+    let doc = heme.Document.new("untitled:types", "python", 1, source.clone(), .Utf16)
+    let cursor: u64 = 0
+    let roots = outline(doc, result.index, 0, mut cursor)
+    assert roots.len() == 3 && roots[2].children.len() == 2
+    let read = roots[2].children[0]
+    assert read.kind == .Method && read.children.len() == 1 && read.children[0].name == "nested"
+    assert roots[2].range.end.line == 7
+}
+
+test "generic annotations and bounds have a separate scope from value defaults and decorators" {
+    let source = r#"class Element: pass
+class Bound: pass
+@decorate(Element)
+def select[Element: Bound = Bound](item: Element = Element()) -> Element:
+    return Element
+def ordinary(item: Element = Element()) -> Element: return item
+Element()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 0, 2, 1, 1, 0, 3, 0, 0, 0, 0]
+    let doc = heme.Document.new("untitled:generic", "python", 1, source.clone(), .Utf16)
+    let value = source.find("item: Element = Element()")?
+    let type_list = suggestions(doc, result.index, value + 8).get()?
+    assert type_list.items.is_empty()
+    let default_list = suggestions(doc, result.index, value + 18).get()?
+    assert default_list.items.len() == 1 && default_list.items[0].label == "Element"
+}
+
+test "method type parameters see class types without exposing class methods to bare calls" {
+    let source = r#"def call(): pass
+class Table:
+    class Row: pass
+    def call(self): pass
+    def render[T: Row](self, value: T, row: Row) -> Row:
+        self.call()
+        call()
+        return T
+    def done(self): self.render()
+Table.render
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 2, 2, 2, 3, 0, 5, 4, 1, 4]
+    let doc = heme.Document.new("untitled:method", "python", 1, source.clone(), .Utf16)
+    let list = suggestions(doc, result.index, source.find("T: Row")? + 4).get()?
+    assert list.items.len() == 1 && list.items[0].label == "Row"
+}
+
+test "a generic alias and variadic type parameters stay local without hiding the name type" {
+    let source = r#"def type(): pass
+def T(): pass
+def P(): pass
+def Ts(): pass
+class Base: pass
+type Alias[T: Base] = tuple[T, Base]
+def forward[T, *Ts, **P](t: T, items: tuple[*Ts], fn: Callable[P, T]):
+    return T, Ts, P
+type(); T(); Ts(); P()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 4, 4, 5, 0, 1, 3, 2]
+}
+
+test "an unfinished type parameter bound has completion without publishing a partial class" {
+    let source = "class Base: pass\nclass Item[T: Ba"
+    let result = analyze_source(source)
+    assert result.problems.len() == 1 && result.index.definitions.len() == 1
+    let doc = heme.Document.new("untitled:bound", "python", 1, source.clone(), .Utf16)
+    let list = suggestions(doc, result.index, source.len()).get()?
+    assert list.items.len() == 1 && list.items[0].label == "Base"
+}

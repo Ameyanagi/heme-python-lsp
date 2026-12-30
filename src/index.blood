@@ -44,17 +44,33 @@ priv enum Binding {
     Other
 }
 
+@derive(Copy)
+priv enum ScopeKind { Plain, Class, Comprehension, TypeParameters }
+
 priv struct Scope {
     parent: u64 = 0
     indent: u64 = 0
     depth: u64 = 0
-    // Named suites point back to their definition. Lambda and comprehension
-    // scopes are used for lookup only and do not appear in the outline.
+    // Named suites point back to their definition. Lambda, comprehension and
+    // type parameter scopes only participate in lexical lookup.
     owner: u64 = 0
-    is_class: bool = false
-    comprehension: bool = false
+    kind: ScopeKind = .Plain
     last_overload: Option<u64> = .None
     names: Map<str, Binding> = Map.new<str, Binding>()
+}
+
+// Generic declarations introduce a type parameter scope between their body
+// and the enclosing suite. It has no indentation or outline entry of its own.
+priv fn suite_parent(scopes: [Scope], body: u64) -> u64 {
+    let parent = scopes[body].parent
+    if scopes[parent].kind is .TypeParameters { scopes[parent].parent } else { parent }
+}
+
+priv fn visible_scope(scopes: [Scope], start: u64, scope: u64) -> bool {
+    // Method bodies skip class names, but annotations can see the enclosing
+    // class directly around their type parameter list.
+    scope == start || !(scopes[scope].kind is .Class) ||
+        (scopes[start].kind is .TypeParameters && scopes[start].parent == scope)
 }
 
 @derive(Copy)
@@ -101,8 +117,7 @@ priv fn bind(mut builder: Builder, scope: u64, name: view str, binding: Binding)
 priv fn lookup(scopes: [Scope], start: u64, name: str) -> Option<Binding> {
     let scope = start
     loop {
-        // Method bodies do not inherit class attributes as lexical names.
-        if scope == start || !scopes[scope].is_class {
+        if visible_scope(scopes, start, scope) {
             if scopes[scope].names.get_view(name) is .Some(binding) { return .Some(binding) }
         }
         if scope == 0 { return .None }

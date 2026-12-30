@@ -279,3 +279,42 @@ test "a lambda key only hides its argument up to the dictionary colon" {
     assert ids(result.index) == [0u64, 0]
     assert result.index.hits[1].span.start == source.find(": f()}")? + 2
 }
+
+test "pattern captures shadow outer functions and guard calls still resolve" {
+    let source = r#"def x(): pass
+def y(): pass
+def check(item): pass
+class Box: pass
+def run(value):
+    match value:
+        case (x, 1): return x
+        case Box(value=y) if check(y): return y
+        case _: return check(value)
+    return x, y
+x(); y()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 3, 2, 2, 0, 1]
+}
+
+test "nested match suites keep captures, literals, class paths and wildcards distinct" {
+    let source = r#"def rest(): pass
+def _(): pass
+class Color:
+    class Red: pass
+def choose(value):
+    match value:
+        case {"items": [first, *rest]}:
+            match first:
+                case Color.Red: return rest
+                case _: return _()
+        case Color.Red() as rest: return rest
+        case _: return _()
+    case[0]: Color = Color()
+rest()
+"#
+    let result = analyze_source(source)
+    assert result.problems.is_empty()
+    assert ids(result.index) == [0u64, 1, 2, 3, 4, 2, 3, 1, 2, 3, 1, 2, 2, 0]
+}

@@ -73,6 +73,15 @@ only needs Blood, Clang and Git. The executable reserves stdout for LSP.
   assignments, unpacked targets and loop variables. Expressions in defaults
   and annotations can still refer to outer names. Lambdas and comprehensions
   have their own local bindings, including in one-line suites.
+- **Type parameters** in generic classes, functions and `type` aliases hide
+  same-named outer declarations. In `def choose[T](item: T = T()):` the
+  annotation uses the type parameter, while `T()` can still refer to an
+  outer class. See Python's [annotation scopes](https://docs.python.org/3/reference/executionmodel.html#annotation-scopes).
+  Type variables and aliases do not get their own navigation targets.
+- **Pattern matching** treats bare captures in `case` clauses as local
+  bindings. Constructor names, dotted paths and expressions in guards stay
+  available for navigation. An annotation such as `match[0]: Item = Item()`
+  keeps both references to `Item`.
 - **Properties** group a class's `@property` with matching `@name.getter`,
   `@name.setter` and `@name.deleter` methods. For example, `self.value = 1`
   jumps to the setter and `return self.value` jumps to the getter. Find All
@@ -107,13 +116,12 @@ types, follow imports, resolve arbitrary instance attributes or inheritance,
 or search across files. Forward references can precede runtime assignment.
 There is no signature selection by argument type or navigation inside
 formatted-string fields. Decorator aliases, dynamic rebinding, complex
-targets, type parameters, pattern captures and `global`/`nonlocal` directives
-can yield missed or inaccurate matches. After a dot at the end of a line, a
-following call can resolve as a bare name if the known class has no matching
-member. This editing heuristic can miss inherited or dynamic attributes.
-Unicode identifier recognition uses
-Blood's character properties and exact spelling, without Python's full XID
-and normalization rules.
+targets and patterns, and `global`/`nonlocal` directives can yield missed or
+inaccurate matches. After a dot at the end of a line, a following call can
+resolve as a bare name if the known class has no matching member. This editing
+heuristic can miss inherited or dynamic attributes. Unicode identifier
+recognition uses Blood's character properties and exact spelling, without
+Python's full XID and normalization rules.
 
 Recovery skips ambiguous continuation lines. An unclosed bracket can still
 absorb expressions, and an unfinished triple-quoted string can hide the

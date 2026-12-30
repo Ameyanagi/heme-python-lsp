@@ -1,14 +1,14 @@
 namespace pythonls
 
 priv fn method(index: Index, id: u64) -> bool {
-    index.scopes[index.scopes[index.definitions[id].body].parent].is_class
+    index.scopes[suite_parent(index.scopes, index.definitions[id].body)].kind is .Class
 }
 
 // Definitions are in source order. Consume each subtree in one pass, using
 // the same enclosing scopes that disambiguate references to nested names.
 priv fn outline(doc: heme.Document, index: Index, parent: u64, mut cursor: u64) -> Vec<heme.DocumentSymbol> {
     let symbols: Vec<heme.DocumentSymbol> = []
-    while cursor < index.definitions.len() && index.scopes[index.definitions[cursor].body].parent == parent {
+    while cursor < index.definitions.len() && suite_parent(index.scopes, index.definitions[cursor].body) == parent {
         let id = cursor
         cursor += 1
         let symbol = index.definitions[id]
@@ -69,7 +69,7 @@ priv fn suggestions(doc: heme.Document, index: Index, at: u64) -> Option<heme.Co
     let result = heme.CompletionList { items: [] }
     loop {
         let frame = index.scopes[scope]
-        if site.origin is .Member || scope == site.scope || !frame.is_class {
+        if site.origin is .Member || visible_scope(index.scopes, site.scope, scope) {
             for name in frame.names.keys_view() {
                 if !name.starts_with(prefix) { continue }
                 let .Some(.Symbol(id)) = frame.names.get_view(name) else { continue }

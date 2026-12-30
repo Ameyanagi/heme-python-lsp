@@ -24,7 +24,11 @@ priv fn header(source: str, stmt: Statement, mut problems: Vec<Problem>) -> Opti
     if !is_class && spelling(source, tokens[keyword]) != "def" { return .None }
     let arguments = name + 1
     if arguments < tokens.len() && spelling(source, tokens[arguments]) == "[" {
-        if tokens[arguments].close == 0 { return .None }
+        if tokens[arguments].close == 0 {
+            return .Some(Header {
+                name, arguments: tokens.len(), colon: tokens.len(), is_class, status: .Incomplete
+            })
+        }
         arguments += tokens[arguments].close + 1
     }
     let parameters = arguments < tokens.len() && spelling(source, tokens[arguments]) == "("
@@ -87,7 +91,7 @@ priv fn missing_body(builder: Builder, mut problems: Vec<Problem>) {
 priv fn close_scopes(mut builder: Builder, indent: u64) {
     while builder.current != 0 && indent <= builder.scopes[builder.current].indent {
         builder.definitions[builder.scopes[builder.current].owner].end = builder.last_end
-        builder.current = builder.scopes[builder.current].parent
+        builder.current = suite_parent(builder.scopes, builder.current)
     }
 }
 
@@ -118,12 +122,13 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
         analyze_body(mut builder, source, parent, stmt.indent, tokens)
         return
     }
+    let enclosing = if head.arguments > head.name + 1 { type_scope(mut builder, parent) } else { parent }
     if head.status is .Incomplete {
         // Keep annotation, default and base expressions available while the
         // user types. A temporary scope keeps parameters out of the parent.
         builder.scopes[parent].last_overload = .None
         let temporary = builder.scopes.len()
-        builder.scopes.push(Scope { parent })
+        builder.scopes.push(Scope { parent: enclosing })
         analyze_header(mut builder, source, parent, temporary, tokens, head)
         return
     }
@@ -138,14 +143,15 @@ priv fn analyze_statement(mut builder: Builder, source: str, stmt: Statement, mu
     let first_body = std.num.min(head.colon + 1, tokens.len())
     let signature = Span { start: tokens[0].span.start, end: tokens[first_body - 1].span.end }
     let role = if head.is_class { Role.Plain }
-        else { declaration_role(source, pending, stmt.indent, name, builder.scopes[parent].is_class) }
+        else { declaration_role(source, pending, stmt.indent, name, builder.scopes[parent].kind is .Class) }
     builder.definitions.push(Definition {
         name: name.span, signature, status: head.status, end: builder.last_end, body: child, is_class: head.is_class, role, group: id
     })
     register_definition(mut builder, parent, spelling(source, name), id, stmt.indent)
     builder.scopes[parent].last_overload = if role is .Overload { .Some(builder.definitions[id].group) } else { .None }
     builder.candidates.push(Candidate { span: name.span, scope: parent, origin: .Declaration(id) })
-    builder.scopes.push(Scope { parent, indent: stmt.indent, depth, owner: id, is_class: head.is_class })
+    let kind = if head.is_class { ScopeKind.Class } else { ScopeKind.Plain }
+    builder.scopes.push(Scope { parent: enclosing, indent: stmt.indent, depth, owner: id, kind })
     analyze_header(mut builder, source, parent, child, tokens, head)
     let body = tokens[first_body..]
     if body.is_empty() {

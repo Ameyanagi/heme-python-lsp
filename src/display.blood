@@ -1,16 +1,15 @@
 namespace pythonls
 
+// C2 and E2 can start C1 controls or Unicode line separators.
+priv const PREVIEW_SPECIAL: std.bytes.ByteSet = std.bytes.ByteSet.ascii_ctrl_or([0x7fu8, 0xc2, 0xe2])
+
 // All source excerpts are plain text. Only the hover provider introduces
 // line breaks between signatures and documentation. Keep byte spans intact.
 priv fn describe(source: str, span: Span, limit: u64) -> str from {} {
     let end = source.floor_char_boundary(std.num.min(span.end, span.start + limit))
-    let input = source[span.start..end]
-    let bytes: [u8] = input
-    for b in bytes {
-        // C2 and E2 can start C1 controls or Unicode line separators.
-        if b < 32 || b == 127 || b == 0xc2 || b == 0xe2 {
-            return single_line(input, limit, end < span.end)
-        }
+    let bytes: [u8] = source
+    if PREVIEW_SPECIAL.find_first(bytes[span.start..end], 0).is_some() {
+        return single_line(source[span.start..end], limit, end < span.end)
     }
     let text = source[span.start..end].clone()
     if end < span.end { text.push("…") }
