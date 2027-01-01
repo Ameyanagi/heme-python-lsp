@@ -1,6 +1,6 @@
 # Third-party notices
 
-The native programs use the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
+The native programs use the [Blood 0.0.30 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.30). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.30/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
 
 ## Blood
 

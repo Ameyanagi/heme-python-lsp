@@ -8,7 +8,7 @@ a workspace file or evaluates code. The editor supplies the open document.
 ## Try it in VS Code
 
 To build the local Linux x64 extension, use an x86-64 Linux host with glibc,
-Git, Blood **0.0.26**, Clang 16 or later, Node.js 22 or later and npm. The
+Git, Blood **0.0.30**, Clang 16 or later, Node.js 22 or later and npm. The
 build downloads the locked dependencies. Run these commands at the repo root.
 
 ```sh
